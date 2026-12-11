@@ -1,0 +1,561 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Long-Session Battery &amp; Thermal Stress Test</title>
+<style>
+  :root { --bg:#0b1118; --panel:#14202c; --ink:#e6eef5; --dim:#9fb2c3; --acc:#4fc3a1; --warn:#ffb347; --bad:#ff5d5d; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--ink);
+    font:17px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  .screen { display:none; min-height:100%; padding:20px 16px 70px; max-width:640px; margin:0 auto; }
+  .screen.on { display:block; }
+  h1 { font-size:1.45rem; margin:6px 0 10px; }
+  h2 { font-size:1.15rem; margin:22px 0 8px; }
+  p.note { color:var(--dim); margin:6px 0 14px; }
+  .group { background:var(--panel); border-radius:14px; padding:14px; margin:12px 0; }
+  .group label.t { display:block; font-weight:600; margin-bottom:8px; }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; }
+  .chip { min-width:64px; min-height:52px; padding:10px 14px; border-radius:12px; border:2px solid #2b3d4f;
+    background:#0f1922; color:var(--ink); font-size:1rem; }
+  .chip.sel { border-color:var(--acc); background:#16342c; }
+  input[type=number] { min-height:52px; width:120px; font-size:1.05rem; padding:8px 10px; border-radius:12px;
+    border:2px solid #2b3d4f; background:#0f1922; color:var(--ink); }
+  button.big { width:100%; min-height:72px; font-size:1.35rem; font-weight:700; border:0; border-radius:16px;
+    background:var(--acc); color:#06231b; margin-top:16px; }
+  button.mid { min-height:56px; padding:10px 16px; font-size:1.05rem; border-radius:12px; border:0;
+    background:#26394b; color:var(--ink); margin:6px 6px 6px 0; }
+  footer { position:fixed; left:0; right:0; bottom:0; text-align:center; font-size:.8rem; color:var(--dim);
+    padding:8px; background:rgba(11,17,24,.85); z-index:20; }
+  #run { padding:0; max-width:none; }
+  #gl { position:fixed; inset:0; width:100vw; height:100vh; display:block; background:#000; }
+  #overlay { position:fixed; left:8px; right:8px; top:max(8px, env(safe-area-inset-top)); z-index:10;
+    background:rgba(8,14,20,.78); border-radius:14px; padding:10px 12px; }
+  #overlay .row { display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+  #overlay .k { color:var(--dim); font-size:.8rem; display:block; }
+  #overlay .v { font-size:1.25rem; font-weight:700; font-variant-numeric:tabular-nums; }
+  #fpsGraph { width:100%; height:64px; display:block; margin-top:8px; background:rgba(0,0,0,.35); border-radius:8px; }
+  #stopBtn { position:fixed; left:16px; right:16px; bottom:48px; z-index:10; min-height:64px; font-size:1.2rem;
+    font-weight:700; border:0; border-radius:16px; background:var(--bad); color:#fff; }
+  #lowWarn { display:none; position:fixed; left:16px; right:16px; top:45%; z-index:15; text-align:center;
+    background:rgba(120,10,10,.92); color:#fff; font-weight:700; font-size:1.2rem; padding:16px; border-radius:14px; }
+  #info { font-size:.8rem; color:var(--dim); margin-top:6px; }
+  table.sum { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  table.sum td { padding:7px 4px; border-bottom:1px solid #22313f; vertical-align:top; }
+  table.sum td:first-child { color:var(--dim); width:46%; }
+  #chart { width:100%; height:260px; display:block; background:#0f1922; border-radius:12px; }
+  .flag { color:var(--warn); }
+  .ev { font-size:.9rem; margin:4px 0; }
+  body.sum footer { position:static; }
+  textarea { width:100%; min-height:150px; background:#0f1922; color:var(--ink); border:1px solid #2b3d4f;
+    border-radius:10px; font:13px/1.4 ui-monospace,monospace; padding:8px; }
+</style>
+</head>
+<body>
+
+<section id="start" class="screen on">
+  <h1>Long-Session Battery &amp; Thermal Stress Test</h1>
+  <p class="note">Keep the screen on and the phone <b>unplugged</b> for a real battery reading. The page holds a steady GPU + CPU load for the whole run, logs every 5 seconds, and shows a summary at the end.</p>
+
+  <div class="group">
+    <label class="t">Duration (minutes)</label>
+    <div class="chips" id="durChips">
+      <button class="chip" data-v="5">5</button><button class="chip" data-v="10">10</button>
+      <button class="chip sel" data-v="20">20</button><button class="chip" data-v="30">30</button>
+      <button class="chip" data-v="60">60</button>
+    </div>
+    <div style="margin-top:10px">Custom: <input id="durCustom" type="number" min="0.1" max="600" step="0.5" placeholder="min"></div>
+  </div>
+
+  <div class="group">
+    <label class="t">Load level</label>
+    <div class="chips" id="loadChips">
+      <button class="chip" data-v="light">Light</button><button class="chip" data-v="medium">Medium</button>
+      <button class="chip sel" data-v="heavy">Heavy</button>
+    </div>
+  </div>
+
+  <div class="group" id="envInfo" style="font-size:.9rem;color:var(--dim)">Checking device features…</div>
+  <button class="big" id="startBtn">Start</button>
+</section>
+
+<section id="run" class="screen">
+  <canvas id="gl"></canvas>
+  <div id="overlay">
+    <div class="row">
+      <div><span class="k">Elapsed</span><span class="v" id="oElapsed">0:00</span></div>
+      <div><span class="k">Remaining</span><span class="v" id="oRemain">0:00</span></div>
+      <div><span class="k">FPS</span><span class="v" id="oFps">–</span></div>
+      <div><span class="k">Battery</span><span class="v" id="oBatt">–</span></div>
+    </div>
+    <canvas id="fpsGraph"></canvas>
+    <div id="info"></div>
+  </div>
+  <div id="lowWarn">Battery at 10% or below. Test keeps running; stop early if needed.</div>
+  <button id="stopBtn">Stop early</button>
+</section>
+
+<section id="summary" class="screen">
+  <h1>Run summary</h1>
+  <table class="sum" id="sumTable"></table>
+  <h2>FPS and battery over time</h2>
+  <canvas id="chart"></canvas>
+  <p class="note" style="font-size:.85rem">Green = 5 s average FPS (left axis). Orange = battery % (right axis). Red dashed line = throttling onset (if found).</p>
+  <h2>Flagged events</h2>
+  <div id="flagList"></div>
+  <h2>Export</h2>
+  <button class="mid" id="csvBtn">Download CSV</button>
+  <button class="mid" id="jsonBtn">Download JSON</button>
+  <button class="mid" id="copyBtn">Copy text summary</button>
+  <span id="copyMsg" style="color:var(--acc)"></span>
+  <textarea id="sumText" readonly></textarea>
+  <button class="mid" id="againBtn">Back to start</button>
+</section>
+
+<footer>Designed and created by SlimeTrail Productions</footer>
+
+<script>
+(function(){
+'use strict';
+// ---------- params / test hook ----------
+const qs = new URLSearchParams(location.search);
+const SAMPLE_S = 5;
+const LOAD = {
+  light:  { steps: 32, scale: 0.5,  workers: 1 },
+  medium: { steps: 64, scale: 0.75, workers: 2 },
+  heavy:  { steps: 110, scale: 1.0, workers: 0 } // 0 = auto from cores
+};
+let chosenMin = 20, chosenLoad = 'heavy';
+if (qs.get('minutes')) { const m = parseFloat(qs.get('minutes')); if (m > 0) chosenMin = m; }
+if (qs.get('load') && LOAD[qs.get('load')]) chosenLoad = qs.get('load');
+const force2d = qs.get('force2d') === '1';
+const fakeBatt = qs.get('fakebattery'); // test only: "start,end" percent, e.g. 25,8 (simulated, unplugged)
+
+const $ = id => document.getElementById(id);
+function fmt(s){ s = Math.max(0, Math.round(s)); const h = Math.floor(s/3600), m = Math.floor(s%3600/60), x = s%60;
+  return (h ? h + ':' + String(m).padStart(2,'0') : m) + ':' + String(x).padStart(2,'0'); }
+function r1(x){ return x == null || !isFinite(x) ? null : Math.round(x*10)/10; }
+
+// ---------- start screen ----------
+function selChips(box, v){ [...box.children].forEach(c => c.classList.toggle('sel', c.dataset.v == v)); }
+$('durChips').addEventListener('click', e => { if (!e.target.dataset.v) return; chosenMin = +e.target.dataset.v; $('durCustom').value=''; selChips($('durChips'), chosenMin); });
+$('durCustom').addEventListener('input', e => { const v = parseFloat(e.target.value); if (v > 0) { chosenMin = v; selChips($('durChips'), -1); } });
+$('loadChips').addEventListener('click', e => { if (!e.target.dataset.v) return; chosenLoad = e.target.dataset.v; selChips($('loadChips'), chosenLoad); });
+selChips($('durChips'), [5,10,20,30,60].includes(chosenMin) ? chosenMin : -1);
+if (![5,10,20,30,60].includes(chosenMin)) $('durCustom').value = chosenMin;
+selChips($('loadChips'), chosenLoad);
+(function envCheck(){
+  const t = document.createElement('canvas');
+  const gl2 = !force2d && !!t.getContext('webgl2');
+  const t2 = document.createElement('canvas');
+  const gl1 = !force2d && !gl2 && !!(t2.getContext('webgl') || t2.getContext('experimental-webgl'));
+  $('envInfo').innerHTML = 'Renderer: <b>' + (gl2 ? 'WebGL2' : gl1 ? 'WebGL1' : '2D canvas fallback') + '</b> · CPU cores: <b>' +
+    (navigator.hardwareConcurrency || '?') + '</b> · Battery API: <b>' + ('getBattery' in navigator || fakeBatt ? 'present' : 'not available') +
+    '</b> · Wake Lock: <b>' + ('wakeLock' in navigator ? 'present' : 'not available') + '</b>';
+})();
+
+// ---------- state ----------
+const S = { running:false, done:false, mode:'', t0:0, durS:0, load:'', samples:[], events:[], flags:[],
+  frameDeltas:[], lastFrame:0, workerIters:0, workers:[], workerUrl:null, battery:null, wakeLock:null,
+  hiddenInWindow:false, lastSampleT:0, raf:0, tick:0, sampleTimer:0, batt:{level:null, charging:null, api:'pending'},
+  liveFps:[], summary:null, flagged20:false, flagged10:false, info:{} };
+window.__stress = S; // test hook
+
+function elapsed(){ return (performance.now() - S.t0) / 1000; }
+function logEvent(type, msg){ const e = { t: r1(S.running ? elapsed() : 0), type, msg }; S.events.push(e); return e; }
+
+// ---------- battery ----------
+async function initBattery(){
+  if (fakeBatt) {
+    const [a,b] = fakeBatt.split(',').map(Number);
+    S.batt = { level:a/100, charging:false, api:'simulated (test only)' };
+    S.fake = { a:a/100, b:b/100 };
+    logEvent('battery', 'SIMULATED battery values (test hook ?fakebattery) - not real data');
+    return;
+  }
+  if (!('getBattery' in navigator)) { S.batt.api = 'Battery API not available'; logEvent('battery','Battery API not available'); return; }
+  try {
+    const b = await navigator.getBattery();
+    S.battery = b; S.batt = { level:b.level, charging:b.charging, api:'available' };
+    b.addEventListener('levelchange', () => { S.batt.level = b.level; checkBattFlags(); });
+    b.addEventListener('chargingchange', () => {
+      S.batt.charging = b.charging;
+      logEvent('charging', 'Charging state changed to ' + (b.charging ? 'CHARGING' : 'not charging') + ' - battery reading is spoiled from here');
+    });
+  } catch (err) { S.batt.api = 'Battery API not available'; logEvent('battery','Battery API not available (' + err.message + ')'); }
+}
+function updateFakeBatt(){
+  if (!S.fake) return;
+  const p = Math.min(1, elapsed() / S.durS);
+  S.batt.level = Math.round((S.fake.a + (S.fake.b - S.fake.a) * p) * 100) / 100;
+  checkBattFlags();
+}
+function checkBattFlags(){
+  const L = S.batt.level; if (L == null || !S.running) return;
+  if (!S.batt.charging) {
+    if (!S.flagged20 && L < 0.20) { S.flagged20 = true; const e = logEvent('flag', 'Battery under 20% (not charging) at ' + fmt(elapsed()) + ' elapsed'); S.flags.push(e); }
+    if (!S.flagged10 && L <= 0.10) { S.flagged10 = true; const e = logEvent('flag', 'Battery at 10% or below (not charging) at ' + fmt(elapsed()) + ' elapsed'); S.flags.push(e); $('lowWarn').style.display='block'; }
+  }
+}
+
+// ---------- wake lock ----------
+async function requestWake(){
+  if (!('wakeLock' in navigator)) { if (!S.info.wakeNoted) { S.info.wakeNoted = 1; logEvent('wakelock','Screen Wake Lock not supported - keep the screen on manually'); } return; }
+  try {
+    S.wakeLock = await navigator.wakeLock.request('screen');
+    logEvent('wakelock','Screen Wake Lock acquired');
+    S.wakeLock.addEventListener('release', () => { if (S.running) logEvent('wakelock','Screen Wake Lock released'); });
+  } catch (err) { logEvent('wakelock','Screen Wake Lock request failed: ' + err.message); }
+}
+document.addEventListener('visibilitychange', () => {
+  if (!S.running) return;
+  if (document.hidden) { S.hiddenInWindow = true; S.lastFrame = 0; logEvent('visibility','Page hidden - rendering paused by browser'); }
+  else { logEvent('visibility','Page visible again'); S.lastFrame = 0; requestWake(); }
+});
+
+// ---------- CPU workers ----------
+const workerSrc = `
+let run = true;
+onmessage = e => { if (e.data === 'stop') run = false; };
+function unit(seed){ let x = seed, a = 0; for (let i = 0; i < 2000; i++){ x = (x * 1103515245 + 12345) % 2147483648; a += Math.sqrt(x) * Math.sin(i) ; } return a; }
+let count = 0, sink = 0, last = performance.now();
+function loop(){
+  const end = performance.now() + 40;
+  while (performance.now() < end) { sink += unit(count & 1023); count++; }
+  const now = performance.now();
+  if (now - last >= 250) { postMessage({ iters: count, sink: sink > 0 }); count = 0; last = now; }
+  if (run) setTimeout(loop, 0);
+}
+loop();`;
+function startWorkers(n){
+  S.workerUrl = URL.createObjectURL(new Blob([workerSrc], { type:'text/javascript' }));
+  for (let i = 0; i < n; i++) {
+    const w = new Worker(S.workerUrl);
+    w.onmessage = e => { S.workerIters += e.data.iters; };
+    w.onerror = e => logEvent('error','Worker error: ' + e.message);
+    S.workers.push(w);
+  }
+}
+function stopWorkers(){ S.workers.forEach(w => { w.postMessage('stop'); w.terminate(); }); S.workers = []; if (S.workerUrl) URL.revokeObjectURL(S.workerUrl); }
+
+// ---------- renderers ----------
+const FRAG = `
+precision highp float;
+uniform vec2 uRes; uniform float uTime;
+float hash(vec3 p){ p = fract(p*0.3183099+0.1); p *= 17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
+float noise(vec3 x){ vec3 i = floor(x), f = fract(x); f = f*f*(3.0-2.0*f);
+  return mix(mix(mix(hash(i),hash(i+vec3(1,0,0)),f.x),mix(hash(i+vec3(0,1,0)),hash(i+vec3(1,1,0)),f.x),f.y),
+             mix(mix(hash(i+vec3(0,0,1)),hash(i+vec3(1,0,1)),f.x),mix(hash(i+vec3(0,1,1)),hash(i+vec3(1,1,1)),f.x),f.y),f.z); }
+float fbm(vec3 p){ float a = 0.5, s = 0.0; for (int i = 0; i < 4; i++){ s += a*noise(p); p *= 2.03; a *= 0.5; } return s; }
+float map(vec3 p){
+  vec3 q = p; q.xz = mod(q.xz + 2.0, 4.0) - 2.0;
+  float s = length(q - vec3(0.0, sin(uTime*0.7 + p.x*0.3)*0.4, 0.0)) - 1.0;
+  float floorD = p.y + 1.2 + fbm(p*0.8)*0.5;
+  return min(s + noise(p*2.0 + uTime*0.2)*0.25, floorD);
+}
+void main(){
+  vec2 uv = (gl_FragCoord.xy - 0.5*uRes) / uRes.y;
+  vec3 ro = vec3(sin(uTime*0.1)*3.0, 0.8, uTime*0.6);
+  vec3 rd = normalize(vec3(uv, 1.2));
+  float t = 0.0, glow = 0.0;
+  for (int i = 0; i < STEPS; i++){ // fixed step count: constant work per pixel, no early exit
+    float d = map(ro + rd*t);
+    glow += 0.012 / (0.05 + abs(d));
+    t += clamp(d*0.7, 0.02, 0.6);
+  }
+  vec3 p = ro + rd*t;
+  float fog = exp(-0.06*t);
+  vec3 col = mix(vec3(0.02,0.06,0.10), vec3(0.15,0.45,0.55)*(0.4+fbm(p)), fog) + glow*vec3(0.05,0.12,0.14);
+  gl_FragColor = vec4(pow(col, vec3(0.8)), 1.0);
+}`;
+const VERT = `attribute vec2 aPos; void main(){ gl_Position = vec4(aPos, 0.0, 1.0); }`;
+
+function sizeCanvas(c, scale){
+  const dpr = Math.min(window.devicePixelRatio || 1, 2); // cap so heavy stays heavy but avoids GPU watchdog resets
+  c.width = Math.max(1, Math.round(innerWidth * dpr * scale));
+  c.height = Math.max(1, Math.round(innerHeight * dpr * scale));
+}
+function initGL(canvas, steps){
+  let gl = null, mode = '';
+  if (!force2d) {
+    gl = canvas.getContext('webgl2', { antialias:false, powerPreference:'high-performance' }); mode = 'WebGL2';
+    if (!gl) { gl = canvas.getContext('webgl', { antialias:false, powerPreference:'high-performance' }) || canvas.getContext('experimental-webgl'); mode = 'WebGL1'; }
+  }
+  if (!gl) return null;
+  function sh(type, src){ const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; }
+  const prog = gl.createProgram();
+  gl.attachShader(prog, sh(gl.VERTEX_SHADER, VERT));
+  gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, '#define STEPS ' + steps + '\n' + FRAG));
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+  gl.useProgram(prog);
+  const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(prog, 'aPos'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+  const uRes = gl.getUniformLocation(prog, 'uRes'), uTime = gl.getUniformLocation(prog, 'uTime');
+  canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); logEvent('error','WebGL context lost'); });
+  return { mode, draw(t){ gl.viewport(0,0,canvas.width,canvas.height); gl.uniform2f(uRes, canvas.width, canvas.height); gl.uniform1f(uTime, t); gl.drawArrays(gl.TRIANGLES, 0, 3); } };
+}
+function init2D(canvas, steps){
+  const ctx = canvas.getContext('2d');
+  const shapes = steps * 12; // fixed shape count per frame
+  return { mode:'2D canvas fallback', draw(t){
+    const w = canvas.width, h = canvas.height;
+    ctx.globalCompositeOperation = 'source-over'; ctx.fillStyle = '#04101a'; ctx.fillRect(0,0,w,h);
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < shapes; i++) {
+      const a = i * 0.618 + t * 0.3, r = (i / shapes) * Math.min(w,h) * 0.5;
+      const x = w/2 + Math.cos(a) * r, y = h/2 + Math.sin(a*1.3) * r;
+      const g = ctx.createRadialGradient(x, y, 0, x, y, 30);
+      g.addColorStop(0, 'rgba(80,200,190,0.25)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g; ctx.fillRect(x-30, y-30, 60, 60);
+    }
+  }};
+}
+
+// ---------- run ----------
+let renderer = null;
+async function start(){
+  const cfg = LOAD[chosenLoad];
+  S.durS = chosenMin * 60; S.load = chosenLoad;
+  S.samples = []; S.events = []; S.flags = []; S.liveFps = []; S.frameDeltas = []; S.workerIters = 0;
+  S.flagged20 = S.flagged10 = false; S.done = false;
+  $('start').classList.remove('on'); $('run').classList.add('on');
+  const canvas = $('gl');
+  sizeCanvas(canvas, cfg.scale);
+  try { renderer = initGL(canvas, cfg.steps); } catch (err) { renderer = null; S.info.glError = err.message; }
+  if (!renderer) {
+    const c2 = canvas.cloneNode(); canvas.replaceWith(c2); sizeCanvas(c2, Math.min(cfg.scale, 0.6));
+    renderer = init2D(c2, cfg.steps);
+  }
+  S.mode = renderer.mode;
+  const nW = cfg.workers || Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 2));
+  S.info = Object.assign(S.info, { renderer: S.mode, workers: nW, canvasPx: ($('gl').width) + 'x' + ($('gl').height),
+    steps: cfg.steps, cores: navigator.hardwareConcurrency || null, userAgent: navigator.userAgent, startedAt: new Date().toISOString(), plannedMin: chosenMin });
+  $('info').textContent = S.mode + ' · ' + S.info.canvasPx + ' px · ' + nW + ' CPU workers · load ' + chosenLoad;
+  S.t0 = performance.now(); S.running = true; S.lastSampleT = 0; S.lastFrame = 0; S.hiddenInWindow = document.hidden;
+  logEvent('start', 'Run started: ' + chosenMin + ' min, load ' + chosenLoad + ', ' + S.mode + (S.info.glError ? ' (WebGL failed: ' + S.info.glError + ')' : ''));
+  startWorkers(nW);
+  await initBattery();
+  requestWake();
+  S.battStart = { level:S.batt.level, charging:S.batt.charging };
+  S.raf = requestAnimationFrame(frame);
+  S.tick = setInterval(tick, 250);
+}
+function frame(now){
+  if (!S.running) return;
+  if (S.lastFrame) { const d = now - S.lastFrame; if (d < 10000) S.frameDeltas.push(d); } // lastFrame is reset after tab pauses
+  S.lastFrame = now;
+  renderer.draw((now - S.t0) / 1000);
+  S.raf = requestAnimationFrame(frame);
+}
+function tick(){
+  if (!S.running) return;
+  const e = elapsed();
+  updateFakeBatt();
+  if (e - S.lastSampleT >= SAMPLE_S) takeSample(e);
+  updateOverlay(e);
+  if (e >= S.durS) finish('completed');
+}
+function takeSample(e){
+  const win = e - S.lastSampleT;
+  const d = S.frameDeltas; S.frameDeltas = [];
+  let fps = null, low = null, worst = null;
+  if (d.length) {
+    const sum = d.reduce((a,b)=>a+b,0);
+    fps = d.length / (sum / 1000);
+    const sorted = d.slice().sort((a,b)=>b-a);
+    worst = sorted[0];
+    const k = Math.max(1, Math.floor(d.length * 0.01));
+    low = 1000 / (sorted.slice(0,k).reduce((a,b)=>a+b,0) / k);
+  }
+  const iters = S.workerIters; S.workerIters = 0;
+  const paused = S.hiddenInWindow || document.hidden;
+  S.hiddenInWindow = document.hidden;
+  const s = { t_s: r1(e), elapsed: fmt(e), fps_avg: r1(fps), fps_1pct_low: r1(low), worst_frame_ms: r1(worst), frames: d.length,
+    cpu_iter_per_s: Math.round(iters / win), battery_pct: S.batt.level == null ? null : Math.round(S.batt.level * 1000) / 10,
+    charging: S.batt.charging, visible_whole_window: !paused };
+  S.samples.push(s); S.lastSampleT = e;
+  if (fps != null) { S.liveFps.push(fps); if (S.liveFps.length > 60) S.liveFps.shift(); }
+}
+function updateOverlay(e){
+  $('oElapsed').textContent = fmt(e);
+  $('oRemain').textContent = fmt(S.durS - e);
+  const last = S.samples[S.samples.length-1];
+  // instantaneous-ish FPS from current partial window
+  const d = S.frameDeltas;
+  const cur = d.length > 5 ? d.length / (d.reduce((a,b)=>a+b,0)/1000) : (last && last.fps_avg);
+  $('oFps').textContent = cur ? cur.toFixed(1) : '–';
+  $('oBatt').textContent = S.batt.level == null ? 'n/a' : Math.round(S.batt.level*100) + '%' + (S.batt.charging ? ' ⚡' : '');
+  $('oBatt').title = S.batt.api;
+  drawLive();
+}
+function drawLive(){
+  const c = $('fpsGraph'), dpr = window.devicePixelRatio || 1;
+  const w = c.clientWidth * dpr, h = c.clientHeight * dpr;
+  if (c.width !== w) { c.width = w; c.height = h; }
+  const ctx = c.getContext('2d'); ctx.clearRect(0,0,w,h);
+  const a = S.liveFps; if (a.length < 2) return;
+  const max = Math.max(10, ...a) * 1.2;
+  ctx.strokeStyle = '#4fc3a1'; ctx.lineWidth = 2*dpr; ctx.beginPath();
+  a.forEach((v,i) => { const x = i/(a.length-1)*w, y = h - v/max*h; i ? ctx.lineTo(x,y) : ctx.moveTo(x,y); });
+  ctx.stroke();
+  ctx.fillStyle = '#9fb2c3'; ctx.font = (11*dpr) + 'px sans-serif'; ctx.fillText('FPS (last ' + a.length + ' samples, max ' + Math.round(max) + ')', 6*dpr, 13*dpr);
+}
+function finish(reason){
+  if (!S.running) return;
+  const e = elapsed();
+  if (e - S.lastSampleT >= 1) takeSample(e);
+  S.running = false; S.done = true;
+  S.events.push({ t:r1(e), type:'end', msg: reason === 'completed' ? 'Run completed' : 'Stopped early by user' });
+  cancelAnimationFrame(S.raf); clearInterval(S.tick); stopWorkers();
+  if (S.wakeLock) { S.wakeLock.release().catch(()=>{}); }
+  S.actualS = e; S.reason = reason;
+  S.battEnd = { level:S.batt.level, charging:S.batt.charging };
+  $('lowWarn').style.display = 'none';
+  $('run').classList.remove('on'); $('summary').classList.add('on'); document.body.classList.add('sum');
+  buildSummary();
+}
+$('startBtn').addEventListener('click', start);
+$('stopBtn').addEventListener('click', () => finish('stopped'));
+$('againBtn').addEventListener('click', () => { location.href = location.pathname; });
+
+// ---------- analysis ----------
+function mean(a){ return a.length ? a.reduce((x,y)=>x+y,0)/a.length : null; }
+function analyse(){
+  const dur = S.actualS;
+  const good = S.samples.filter(s => s.fps_avg != null && s.frames >= 3 && s.visible_whole_window); // <3 frames in 5 s = too few to trust
+  const first = S.samples.length ? S.samples[0].t_s : 0, lastT = S.samples.length ? S.samples[S.samples.length-1].t_s : dur;
+  const baseWin = Math.min(120, dur * 0.2), endWin = baseWin;
+  const rollWin = Math.min(60, Math.max(SAMPLE_S * 2, dur / 6));
+  const bCut = Math.max(baseWin, SAMPLE_S, first), eCut = Math.min(dur - Math.max(endWin, SAMPLE_S), lastT);
+  const baseS = good.filter(s => s.t_s <= Math.max(bCut, good.length ? good[0].t_s : 0));
+  const endS = good.filter(s => s.t_s >= Math.min(eCut, good.length ? good[good.length-1].t_s : 0));
+  const fpsStart = mean(baseS.map(s=>s.fps_avg)), fpsEnd = mean(endS.map(s=>s.fps_avg));
+  const cpuStart = mean(S.samples.filter(s => s.t_s <= bCut).map(s=>s.cpu_iter_per_s));
+  const cpuEnd = mean(S.samples.filter(s => s.t_s >= eCut).map(s=>s.cpu_iter_per_s));
+  // throttling: first time rolling FPS is >=15% below baseline and stays there for >= rollWin (or to end)
+  let throttleAt = null;
+  if (fpsStart) {
+    const thr = fpsStart * 0.85;
+    const roll = good.filter(s => s.t_s > baseWin).map(s => ({ t:s.t_s, v: mean(good.filter(x => x.t_s > s.t_s - rollWin && x.t_s <= s.t_s).map(x=>x.fps_avg)) }));
+    for (let i = 0; i < roll.length; i++) {
+      if (roll[i].v > thr) continue;
+      let ok = true, j = i;
+      for (; j < roll.length && roll[j].t <= roll[i].t + rollWin; j++) if (roll[j].v > thr) { ok = false; break; }
+      if (ok) { throttleAt = Math.max(0, roll[i].t - rollWin); break; }
+    }
+  }
+  const bS = S.battStart && S.battStart.level, bE = S.battEnd && S.battEnd.level;
+  const drop = bS != null && bE != null ? (bS - bE) * 100 : null;
+  const perHour = drop != null && dur > 0 ? drop / (dur / 3600) : null;
+  const chargingChanged = S.events.some(e => e.type === 'charging');
+  return { dur, baseWin, rollWin, fpsStart, fpsEnd, cpuStart, cpuEnd, throttleAt, bS, bE, drop, perHour, chargingChanged,
+    pausedSamples: S.samples.filter(s => !s.visible_whole_window).length, noFrameSamples: S.samples.filter(s => s.visible_whole_window && (s.fps_avg == null || s.frames < 3)).length };
+}
+function buildSummary(){
+  const A = analyse(); S.summary = A;
+  const pct = (a,b) => a && b != null ? ((b - a) / a * 100).toFixed(1) + '%' : 'n/a';
+  const winTxt = A.baseWin >= 120 ? 'first 2 min' : 'first ' + fmt(A.baseWin) + ' (short run)';
+  const endTxt = A.baseWin >= 120 ? 'last 2 min' : 'last ' + fmt(A.baseWin) + ' (short run)';
+  const battApi = S.batt.api;
+  const rows = [
+    ['Duration run', fmt(A.dur) + ' of ' + fmt(S.durS) + (S.reason === 'stopped' ? ' (stopped early)' : '')],
+    ['Renderer / load', S.mode + ' · ' + S.load + ' · ' + S.info.workers + ' CPU workers · ' + S.info.canvasPx + ' px'],
+    ['Battery source', battApi],
+    ['Battery start → end', A.bS == null ? 'Battery API not available' : (A.bS*100).toFixed(0) + '% → ' + (A.bE*100).toFixed(0) + '%' + (S.battStart.charging ? ' (charging at start!)' : '')],
+    ['Battery drop', A.drop == null ? 'n/a' : A.drop.toFixed(1) + ' pts' + (A.perHour != null && A.dur >= 60 ? ' (' + A.perHour.toFixed(1) + ' %/hour)' : '')],
+    ['FPS start (' + winTxt + ')', A.fpsStart == null ? 'n/a' : A.fpsStart.toFixed(1)],
+    ['FPS end (' + endTxt + ')', A.fpsEnd == null ? 'n/a' : A.fpsEnd.toFixed(1) + ' (' + pct(A.fpsStart, A.fpsEnd) + ')'],
+    ['Throttling set in', A.throttleAt == null ? 'Not detected' : 'at ' + fmt(A.throttleAt) + ' elapsed'],
+    ['CPU throughput start → end', A.cpuStart == null ? 'n/a' : Math.round(A.cpuStart) + ' → ' + Math.round(A.cpuEnd) + ' iter/s (' + pct(A.cpuStart, A.cpuEnd) + ')'],
+    ['Samples', S.samples.length + ' every ' + SAMPLE_S + ' s' + (A.pausedSamples ? ' · ' + A.pausedSamples + ' paused/hidden (excluded from FPS stats)' : '') + (A.noFrameSamples ? ' · ' + A.noFrameSamples + ' with under 3 frames (excluded)' : '')]
+  ];
+  $('sumTable').innerHTML = rows.map(r => '<tr><td>' + r[0] + '</td><td>' + r[1] + '</td></tr>').join('') +
+    '<tr><td colspan="2" style="color:#9fb2c3;font-size:.85rem">Throttling = first time the ' + fmt(A.rollWin) + ' rolling FPS drops 15% or more below the ' + winTxt + ' baseline and stays there for ' + fmt(A.rollWin) + ' (or to the end). <b>Thermal state is inferred from FPS, not measured</b> — a web page cannot read device temperature.' +
+    (A.chargingChanged ? '<br><span class="flag">Charging state changed during the run — battery figures are not a clean reading.</span>' : '') + '</td></tr>';
+  const fl = S.events.filter(e => e.type === 'flag' || e.type === 'charging' || e.type === 'visibility' || e.type === 'error' || e.type === 'wakelock' || e.type === 'battery');
+  $('flagList').innerHTML = (S.flags.length ? '<p class="note" style="font-size:.85rem">Battery marks (20% / 10%) are <b>draft marks (team note M-750099), not proven limits</b>.</p>' : '<p class="note">No battery marks hit.</p>') +
+    fl.map(e => '<div class="ev ' + (e.type === 'flag' || e.type === 'charging' ? 'flag' : '') + '">[' + fmt(e.t) + '] ' + (e.type === 'flag' ? '⚑ DRAFT MARK: ' : '') + e.msg + '</div>').join('');
+  drawChart(A);
+  $('sumText').value = textSummary(A, winTxt, endTxt);
+}
+function textSummary(A, winTxt, endTxt){
+  const L = [];
+  L.push('S24 long-session stress test — ' + new Date().toLocaleString());
+  L.push('Run: ' + fmt(A.dur) + ' of ' + fmt(S.durS) + (S.reason === 'stopped' ? ' (stopped early)' : '') + ', load ' + S.load + ', ' + S.mode + ', ' + S.info.workers + ' workers');
+  L.push('Battery: ' + (A.bS == null ? 'Battery API not available' : (A.bS*100).toFixed(0) + '% -> ' + (A.bE*100).toFixed(0) + '%, drop ' + A.drop.toFixed(1) + ' pts' + (A.dur >= 60 ? ' (' + A.perHour.toFixed(1) + ' %/h)' : '')) + ' [' + S.batt.api + ']');
+  L.push('FPS ' + winTxt + ': ' + (A.fpsStart == null ? 'n/a' : A.fpsStart.toFixed(1)) + ' | ' + endTxt + ': ' + (A.fpsEnd == null ? 'n/a' : A.fpsEnd.toFixed(1)));
+  L.push('Throttling: ' + (A.throttleAt == null ? 'not detected' : 'set in at ' + fmt(A.throttleAt)) + ' (thermal state inferred from FPS, not measured)');
+  L.push('CPU iter/s: ' + (A.cpuStart == null ? 'n/a' : Math.round(A.cpuStart) + ' -> ' + Math.round(A.cpuEnd)));
+  S.flags.forEach(f => L.push('DRAFT MARK (not a proven limit): ' + f.msg));
+  if (A.chargingChanged) L.push('WARNING: charging state changed during run - battery reading spoiled');
+  L.push('Designed and created by SlimeTrail Productions');
+  return L.join('\n');
+}
+function drawChart(A){
+  const c = $('chart'), dpr = window.devicePixelRatio || 1;
+  c.width = c.clientWidth * dpr; c.height = c.clientHeight * dpr;
+  const ctx = c.getContext('2d'), w = c.width, h = c.height, padL = 40*dpr, padR = 40*dpr, padT = 12*dpr, padB = 26*dpr;
+  const pw = w - padL - padR, ph = h - padT - padB;
+  ctx.fillStyle = '#0f1922'; ctx.fillRect(0,0,w,h);
+  const data = S.samples; const T = Math.max(A.dur, 1);
+  const fmax = Math.max(10, ...data.map(s => s.fps_avg || 0)) * 1.1;
+  const bat = data.filter(s => s.battery_pct != null);
+  const bmin = bat.length ? Math.max(0, Math.floor(Math.min(...bat.map(s=>s.battery_pct)) - 2)) : 0;
+  const bmax = bat.length ? Math.min(100, Math.ceil(Math.max(...bat.map(s=>s.battery_pct)) + 2)) : 100;
+  const X = t => padL + t / T * pw;
+  ctx.strokeStyle = '#22313f'; ctx.lineWidth = 1; ctx.fillStyle = '#9fb2c3'; ctx.font = (10*dpr) + 'px sans-serif';
+  for (let i = 0; i <= 4; i++) { const y = padT + ph * i / 4; ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL+pw, y); ctx.stroke();
+    ctx.textAlign = 'right'; ctx.fillText(Math.round(fmax * (1 - i/4)), padL - 4*dpr, y + 3*dpr);
+    if (bat.length) { ctx.textAlign = 'left'; ctx.fillText((bmax - (bmax - bmin) * i / 4).toFixed(bmax - bmin < 8 ? 1 : 0) + '%', padL + pw + 4*dpr, y + 3*dpr); } }
+  ctx.textAlign = 'center';
+  for (let i = 0; i <= 4; i++) ctx.fillText(fmt(T * i / 4), X(T * i / 4), h - 8*dpr);
+  // FPS
+  ctx.strokeStyle = '#4fc3a1'; ctx.lineWidth = 2*dpr; ctx.beginPath(); let st = false;
+  data.forEach(s => { if (s.fps_avg == null) { st = false; return; } const x = X(s.t_s), y = padT + ph * (1 - s.fps_avg / fmax); st ? ctx.lineTo(x,y) : ctx.moveTo(x,y); st = true; });
+  ctx.stroke();
+  // battery
+  if (bat.length) { ctx.strokeStyle = '#ffb347'; ctx.beginPath();
+    bat.forEach((s,i) => { const x = X(s.t_s), y = padT + ph * (1 - (s.battery_pct - bmin) / Math.max(1, bmax - bmin)); i ? ctx.lineTo(x,y) : ctx.moveTo(x,y); });
+    ctx.stroke(); }
+  else { ctx.fillStyle = '#ffb347'; ctx.textAlign = 'left'; ctx.fillText('Battery API not available', padL + 6*dpr, padT + 12*dpr); }
+  if (A.throttleAt != null) { ctx.strokeStyle = '#ff5d5d'; ctx.setLineDash([6*dpr, 4*dpr]); ctx.beginPath(); ctx.moveTo(X(A.throttleAt), padT); ctx.lineTo(X(A.throttleAt), padT+ph); ctx.stroke(); ctx.setLineDash([]); }
+  S.flags.forEach(f => { ctx.fillStyle = '#ffb347'; ctx.fillRect(X(f.t) - 1*dpr, padT, 2*dpr, ph); });
+}
+
+// ---------- exports ----------
+function csv(){
+  const cols = ['t_s','elapsed','fps_avg','fps_1pct_low','worst_frame_ms','frames','cpu_iter_per_s','battery_pct','charging','visible_whole_window','events'];
+  const lines = [cols.join(',')];
+  S.samples.forEach((s, i) => {
+    const prev = i ? S.samples[i-1].t_s : -1;
+    const ev = S.events.filter(e => e.t > prev && e.t <= s.t_s).map(e => e.type + ': ' + e.msg).join(' | ');
+    lines.push(cols.map(k => { let v = k === 'events' ? ev : s[k]; if (v == null) v = ''; v = String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g,'""') + '"' : v; }).join(','));
+  });
+  return lines.join('\n');
+}
+function json(){
+  return JSON.stringify({ tool:'SlimeTrail long-session stress test', info:S.info, planned_s:S.durS, actual_s:r1(S.actualS), end_reason:S.reason,
+    battery_api:S.batt.api, summary:S.summary, flags_note:'Battery marks are draft marks (M-750099), not proven limits. Thermal state inferred from FPS, not measured.',
+    flags:S.flags, events:S.events, samples:S.samples }, null, 2);
+}
+window.__stress.csv = csv; window.__stress.json = json;
+function dl(name, text, type){ const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name;
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000); }
+const stamp = () => new Date().toISOString().replace(/[:.]/g,'-').slice(0,19);
+$('csvBtn').addEventListener('click', () => dl('stress-log-' + stamp() + '.csv', csv(), 'text/csv'));
+$('jsonBtn').addEventListener('click', () => dl('stress-log-' + stamp() + '.json', json(), 'application/json'));
+$('copyBtn').addEventListener('click', async () => {
+  const t = $('sumText').value;
+  try { await navigator.clipboard.writeText(t); $('copyMsg').textContent = ' Copied'; }
+  catch (e) { $('sumText').select(); const ok = document.execCommand && document.execCommand('copy'); $('copyMsg').textContent = ok ? ' Copied' : ' Select the text below and copy'; }
+});
+
+if (qs.get('autostart') === '1') start();
+})();
+</script>
+</body>
+</html>
