@@ -100,6 +100,14 @@
     <div id="chgNote" class="note" style="font-size:.85rem;margin:8px 0 0">Checking the Battery API…</div>
   </div>
 
+  <div class="group">
+    <label class="t">Shadow tier (forced for the whole run; no automatic switching exists)</label>
+    <div class="chips" id="tierChips">
+      <button class="chip" data-v="0">Tier 0 Full</button><button class="chip" data-v="1">Tier 1 Reduced</button><button class="chip" data-v="2">Tier 2 Soft</button>
+    </div>
+    <div class="note" style="font-size:.85rem;margin:8px 0 0">Tier 0 is the provisional budget (2 maps at 2048). Details in shadow-tiers.md.</div>
+  </div>
+
   <div class="group" id="envInfo" style="font-size:.9rem;color:var(--dim)">Checking device features…</div>
   <div id="needInfo"></div>
   <button class="big" id="startBtn">Start</button>
@@ -119,6 +127,8 @@
     <canvas id="fpsGraph"></canvas>
     <div id="info"></div>
     <div id="counts"></div>
+    <div id="dbg" style="display:none;margin-top:6px">Force shadow tier:
+      <button class="mid" data-tier="0">0</button><button class="mid" data-tier="1">1</button><button class="mid" data-tier="2">2</button></div>
   </div>
   <div id="lowWarn">Battery at 10% or below. Test keeps running; stop early if needed.</div>
   <button id="stopBtn">Stop early</button>
@@ -159,6 +169,11 @@
      fps_1pct_low, battery_pct, counts) and mutate QUALITY from there.
    * Counts shown on screen and exported are MEASURED by wrapping the GL draw calls, never
      read back from QUALITY, so a step-down would show up in the numbers automatically.
+   * SHADOW TIERS (see shadow-tiers.md): set QUALITY.shadowTier to 0, 1 or 2. The renderer
+     cross-fades to the new tier over QUALITY.switching.fadeMs (500 ms). QUALITY.shadowMaps and
+     QUALITY.shadowSize are OUTPUTS derived from the tier: do not set them. QUALITY.switching holds
+     proposed hysteresis numbers as DATA ONLY: nothing in this page reads them except fadeMs.
+     ?tier=N picks the starting tier, ?debug=1 shows force buttons in the run overlay.
    ===================================================================================== */
 const BUILD = '2026-12-11 v1.0.0';
 const qs = new URLSearchParams(location.search);
@@ -169,7 +184,31 @@ const QUICK = qs.get('quick') === '1'; // test only: 20 s run
 const forceBuf = qs.get('buf');        // test only: "WxH" override of the drawing buffer
 const fakeBatt = qs.get('fakebattery'); // test only, same as long-session.html: "start,end" percent
 
-const QUALITY = { draws:5000, tris:4000000, lights:16, shadowMaps:2, shadowSize:2048, particles:200000 };
+// Shadow sharpness tiers. Range is the half-extent of the shadow volume around the scene focus; it is deliberately the SAME in
+// every tier so no tier removes real-time shadows from any object (Art floor: far objects lose them only at Landscape Tier 1).
+// `light` index i of a tier uses key light i. Slots (fixed): 0 = light0@2048 spacing1, 1 = light1@2048 spacing1, 2 = light0@1024 spacing2.
+const SHADOW_TIERS = [
+  { name:'Full',    maps:2, res:2048, rangeM:24, pcfTaps:'3x3', pcfSpacingTexels:1, cascades:0, blob:{ strength:0.18, scale:1.4 } },
+  { name:'Reduced', maps:1, res:2048, rangeM:24, pcfTaps:'3x3', pcfSpacingTexels:1, cascades:0, blob:{ strength:0.32, scale:1.6 } },
+  { name:'Soft',    maps:1, res:1024, rangeM:24, pcfTaps:'3x3', pcfSpacingTexels:2, cascades:0, blob:{ strength:0.55, scale:1.9 } }
+];
+const SHADOW_SLOTS = [ { light:0, res:2048, spacing:1 }, { light:1, res:2048, spacing:1 }, { light:0, res:1024, spacing:2 } ];
+// PROPOSED switching numbers, DATA ONLY (no controller exists). T = target FPS (60 unless the project sets another). Untested on the phone.
+const SHADOW_SWITCHING = {
+  fadeMs:500,
+  target_fps:60,
+  drop:{ immediate_if_fps_avg_below_frac:0.80, or_two_consecutive_samples_if_fps_avg_below_frac:0.92, or_two_consecutive_samples_if_fps_1pct_low_below_frac:0.50, sample_s:5, tiers_per_step:1 },
+  cooldown:{ min_s_between_any_two_switches:10, min_s_after_a_drop_before_step_up:60, min_s_between_step_ups:90, backoff_if_drop_within_s_of_step_up:30, backoff_hold_s_then_doubles_cap:[180,360,720] },
+  step_up:{ fps_avg_at_least_frac:0.98, fps_1pct_low_at_least_frac:0.75, consecutive_samples:12, note:'vsync caps FPS, so headroom is invisible: step-up is a timed probe with back-off, not a headroom measurement' },
+  calm_mode:'separate switch, not read or written by shadow tiers'
+};
+const QUALITY = { draws:5000, tris:4000000, lights:16, shadowTier:0, shadowMaps:2, shadowSize:2048, particles:200000, switching:SHADOW_SWITCHING };
+function qSnap(){ const o = Object.assign({}, QUALITY); delete o.switching; const T = SHADOW_TIERS[Math.max(0, Math.min(SHADOW_TIERS.length-1, o.shadowTier|0))]; o.shadowMaps = T.maps; o.shadowSize = T.res; return o; } // derived fields always follow the tier
+const clampTier = t => Math.max(0, Math.min(SHADOW_TIERS.length-1, t|0));
+(function testOverrides(){ // test only: ?q=draws:500,tris:200000,particles:2000,lights:4
+  const q = qs.get('q'); if (q) q.split(',').forEach(kv => { const [k,v] = kv.split(':'); if (k in QUALITY && k !== 'switching') QUALITY[k] = +v; });
+  if (qs.get('tier') != null) QUALITY.shadowTier = clampTier(+qs.get('tier'));
+})();
 function onBudgetSample(sample){ /* intentionally empty: hook for a future quality step-down. */ }
 
 let chosenMin = PLANNED_MIN;
@@ -188,7 +227,7 @@ window.addEventListener('unhandledrejection', e => showErr('Unhandled promise re
 // ---------- state (same shape as long-session.html) ----------
 const S = { running:false, done:false, mode:'', t0:0, durS:0, samples:[], events:[], flags:[], frameDeltas:[], lastFrame:0,
   wakeLock:null, battery:null, hiddenInWindow:false, lastSampleT:0, raf:0, tick:0, batt:{level:null, charging:null, api:'pending'},
-  liveFps:[], summary:null, flagged20:false, flagged10:false, info:{}, tester:{}, quality:QUALITY, ctxLost:false };
+  liveFps:[], tierDeltas:[], summary:null, flagged20:false, flagged10:false, info:{}, tester:{}, quality:QUALITY, ctxLost:false };
 window.__stress = S; // test hook (same name as long-session.html)
 function elapsed(){ return (performance.now() - S.t0) / 1000; }
 function logEvent(type, msg){ const e = { t: r1(S.running ? elapsed() : 0), type, msg }; S.events.push(e); return e; }
@@ -200,6 +239,9 @@ $('locChips').addEventListener('click', e => { if (!e.target.dataset.v) return; 
 $('appChips').addEventListener('click', e => { if (!e.target.dataset.v) return; ans.apps = e.target.dataset.v; selChips($('appChips'), ans.apps); });
 $('chgChips').addEventListener('click', e => { if (!e.target.dataset.v) return; ans.chg = e.target.dataset.v; ans.chgEdited = true; selChips($('chgChips'), ans.chg); });
 $('durTxt').textContent = fmt(chosenMin * 60) + (chosenMin !== PLANNED_MIN ? ' (test override)' : '');
+$('tierChips').addEventListener('click', e => { if (e.target.dataset.v == null) return; QUALITY.shadowTier = clampTier(+e.target.dataset.v); selChips($('tierChips'), QUALITY.shadowTier); });
+selChips($('tierChips'), QUALITY.shadowTier);
+if (qs.get('debug') === '1') { $('dbg').style.display = 'block'; $('dbg').addEventListener('click', e => { const t = e.target.dataset.tier; if (t == null) return; QUALITY.shadowTier = clampTier(+t); }); }
 $('updateBtn').addEventListener('click', () => { location.reload(); });
 
 // ---------- battery (copied from long-session.html) ----------
@@ -281,15 +323,21 @@ let gl = null, W = 0, H = 0, cssW = 0, cssH = 0, G = {}, progCache = {}, camProj
 // Per-frame counters. They wrap the real GL calls, so what is counted is what the page actually submitted.
 const C = {
   f:null, last:null, win:null, inShadow:false, kind:null, vp:[0,0], passDrawn:false, alloc:[], totalFrames:0, matchFrames:0, firstMismatch:null,
-  blank(){ return { draws_main:0, draws_shadow:0, tris_geometry:0, tris_particle_quads:0, tris_shadow:0, lights_active:0, light_uniform_vecs:0, shadow_passes:0, shadow_pass_sizes:[], particles_live:0, instanced_draws_main:0 }; },
+  blank(){ return { draws_main:0, draws_shadow:0, tris_geometry:0, tris_particle_quads:0, tris_shadow:0, lights_active:0, light_uniform_vecs:0, shadow_passes:0, shadow_pass_sizes:[], particles_live:0, instanced_draws_main:0, blob_draws:0, blob_instances:0, character_instances:0, transition:false }; },
   begin(){ this.f = this.blank(); this.inShadow = false; this.passDrawn = false; },
   end(){
     const f = this.f; f.shadow_pass_sizes = f.shadow_pass_sizes.slice(); this.last = f; this.totalFrames++;
     const Qa = G.appliedQ || QUALITY; // compare against the state this frame was actually drawn with
-    const exp = { draws_main:Qa.draws, tris_geometry:Qa.tris, lights_active:Qa.lights, shadow_passes:Qa.shadowMaps, particles_live:Qa.particles };
+    f.transition = !!(FX && FX.fading);
+    const TT = SHADOW_TIERS[FX ? FX.goalTier : 0];
+    const exp = { draws_main:Qa.draws, tris_geometry:Qa.tris, lights_active:Qa.lights, particles_live:Qa.particles };
     let ok = true; for (const k in exp) if (f[k] !== exp[k]) ok = false;
-    const szOk = f.shadow_pass_sizes.length === Qa.shadowMaps && f.shadow_pass_sizes.every(s => s === Qa.shadowSize + 'x' + Qa.shadowSize);
-    if (ok && szOk) this.matchFrames++; else if (!this.firstMismatch) this.firstMismatch = { frame:this.totalFrames, counted:f, expectedFromQuality:Object.assign({ shadow_size:Qa.shadowSize }, exp) };
+    if (f.blob_instances !== f.character_instances || f.character_instances < 1) ok = false; // every character has its blob
+    // shadow passes and sizes are only checked in steady state; during the cross-fade the union of both tiers' maps is drawn on purpose
+    let szOk = true;
+    if (f.transition) this.transitionFrames = (this.transitionFrames || 0) + 1;
+    else { szOk = f.shadow_passes === TT.maps && f.shadow_pass_sizes.length === TT.maps && f.shadow_pass_sizes.every(s => s === TT.res + 'x' + TT.res); exp.shadow_passes = TT.maps; exp.shadow_size = TT.res; }
+    if (ok && szOk) this.matchFrames++; else if (!this.firstMismatch) this.firstMismatch = { frame:this.totalFrames, counted:f, expected:exp };
     if (!this.win) this.win = { n:0, min:{}, max:{}, sizes:new Set() };
     const w = this.win; w.n++;
     for (const k of Object.keys(f)) { if (typeof f[k] !== 'number') continue; w.min[k] = w.min[k] === undefined ? f[k] : Math.min(w.min[k], f[k]); w.max[k] = w.max[k] === undefined ? f[k] : Math.max(w.max[k], f[k]); }
@@ -304,7 +352,9 @@ function tally(mode, count, inst, instanced){
     if (!C.passDrawn) { C.passDrawn = true; f.shadow_passes++; f.shadow_pass_sizes.push(C.vp[0] + 'x' + C.vp[1]); }
   } else {
     f.draws_main++; if (instanced) f.instanced_draws_main++;
-    if (C.kind === 'particles') { f.tris_particle_quads += tris; f.particles_live += inst; } else f.tris_geometry += tris;
+    if (C.kind === 'blob') { f.blob_draws++; f.blob_instances += inst; f.tris_geometry += tris; }
+    else if (C.kind === 'scene' && instanced) { f.character_instances += inst; f.tris_geometry += tris; }
+    else if (C.kind === 'particles') { f.tris_particle_quads += tris; f.particles_live += inst; } else f.tris_geometry += tris;
   }
 }
 function instrument(g){
@@ -320,7 +370,7 @@ function instrument(g){
   g.getUniformLocation = (p,n) => { const l = o.getUniformLocation(p,n); if (l) l._n = n; return l; };
   g.uniform1i = (l,v) => { if (l && l._n === 'uNumLights' && !C.inShadow && C.f) C.f.lights_active = Math.max(C.f.lights_active, v); o.uniform1i(l,v); };
   g.uniform4fv = (l,v) => { if (l && l._n === 'uLP' && !C.inShadow && C.f) C.f.light_uniform_vecs = Math.max(C.f.light_uniform_vecs, v.length/4); o.uniform4fv(l,v); };
-  g.texImage2D = function(){ const a = arguments; if (a.length >= 9 && a[2] === g.DEPTH_COMPONENT24) C.alloc.push({ w:a[3], h:a[4], format:'DEPTH_COMPONENT24' }); return o.texImage2D.apply(g, a); };
+  g.texImage2D = function(){ const a = arguments; if (a.length >= 9 && a[2] === g.DEPTH_COMPONENT24 && a[3] > 1) C.alloc.push({ w:a[3], h:a[4], format:'DEPTH_COMPONENT24' }); return o.texImage2D.apply(g, a); };
 }
 
 const PRE_VS = '#version 300 es\nprecision highp float;\nprecision highp int;\n#define attribute in\n#define varying out\n';
@@ -357,45 +407,58 @@ void main(){
 #endif
   vN=n; vW=w; gl_Position=uVP*vec4(w,1.0);
 }`;
-function fsScene(nsh){
-  const s = [ 'varying vec3 vN; varying vec3 vW; varying vec3 vCol;',
-    'uniform vec3 uCam; uniform vec3 uSunDir; uniform vec3 uFog;',
-    'uniform int uNumLights; uniform vec4 uLP[MAXL]; uniform vec4 uLC[MAXL];' ];
-  if (nsh > 0) {
-    s.push('uniform mat4 uSVP[' + nsh + ']; uniform vec3 uSDir[' + nsh + ']; uniform float uSTexel;');
-    for (let i = 0; i < nsh; i++) s.push('uniform sampler2D uSh' + i + ';');
-    s.push('float shadowAt(sampler2D t, mat4 m){',
-      '  vec4 sp=m*vec4(vW,1.0); vec3 pc=sp.xyz/sp.w*0.5+0.5;',
-      '  if(pc.x<0.0||pc.x>1.0||pc.y<0.0||pc.y>1.0||pc.z>1.0) return 1.0;',
-      '  float lit=0.0;',
-      '  for(int x=-1;x<=1;x++){ for(int y=-1;y<=1;y++){',
-      '    float d=texture2D(t,pc.xy+vec2(float(x),float(y))*uSTexel).r;',
-      '    lit+=(pc.z-0.0012<=d)?1.0:0.0; } }',
-      '  return lit/9.0; }');
-  }
-  s.push('void main(){',
-    '  vec3 N=normalize(vN); vec3 V=normalize(uCam-vW); vec3 alb=vCol; float rimK=0.5;',
-    '#ifdef GROUND',
-    '  vec2 g=vW.xz*0.22; float chk=mod(floor(g.x)+floor(g.y),2.0);',
-    '  vec2 f=abs(fract(g)-0.5); float edge=smoothstep(0.46,0.5,max(f.x,f.y));',
-    '  alb=mix(vec3(0.16,0.20,0.13),vec3(0.23,0.28,0.18),chk)*(1.0-0.35*edge); rimK=0.0;',
-    '#endif',
-    '  vec3 col=alb*mix(vec3(0.07,0.06,0.05),vec3(0.14,0.20,0.32),N.y*0.5+0.5);');
-  if (nsh === 0) s.push('  { float nl=max(dot(N,uSunDir),0.0); vec3 H=normalize(uSunDir+V);',
-    '    col+=alb*vec3(1.0,0.92,0.78)*nl*0.95+vec3(1.0,0.95,0.85)*pow(max(dot(N,H),0.0),48.0)*nl*0.35; }');
-  else for (let j = 0; j < nsh; j++) s.push('  { float sh=shadowAt(uSh'+j+',uSVP['+j+']); vec3 Ld=uSDir['+j+']; float nl=max(dot(N,Ld),0.0); vec3 H=normalize(Ld+V);',
-    '    col+=(alb*vec3(1.0,0.92,0.78)*nl*0.95+vec3(1.0,0.95,0.85)*pow(max(dot(N,H),0.0),48.0)*nl*0.35)*sh*SHW; }');
-  s.push('  for(int i=0;i<MAXL;i++){ if(i>=uNumLights) break;',
-    '    vec3 Lv=uLP[i].xyz-vW; float d2=dot(Lv,Lv); vec3 L=Lv*inversesqrt(d2+0.0001);',
-    '    float r=uLP[i].w; float at=clamp(1.0-d2/(r*r),0.0,1.0); at*=at;',
-    '    float nl=max(dot(N,L),0.0); vec3 H=normalize(L+V);',
-    '    col+=uLC[i].rgb*(alb*nl+vec3(pow(max(dot(N,H),0.0),40.0))*0.4)*at; }',
-    '  col+=pow(1.0-max(dot(N,V),0.0),3.0)*vec3(0.10,0.14,0.20)*rimK;',
-    '  float fg=1.0-exp(-length(uCam-vW)*0.0085); col=mix(col,uFog,fg);',
-    '  col=1.0-exp(-col*1.0); col=pow(col,vec3(0.4545));',
-    '  gl_FragColor=vec4(col,1.0);', '}');
-  return s.join('\n');
+function fsScene(){
+  return `
+varying vec3 vN; varying vec3 vW; varying vec3 vCol;
+uniform vec3 uCam; uniform vec3 uFog;
+uniform int uNumLights; uniform vec4 uLP[MAXL]; uniform vec4 uLC[MAXL];
+uniform mat4 uSVP[2]; uniform vec3 uSDir[2]; uniform float uSTex[3]; uniform float uSW[3];
+uniform sampler2D uSh0; uniform sampler2D uSh1; uniform sampler2D uSh2;
+float shadowAt(sampler2D t, mat4 m, float texel){
+  vec4 sp=m*vec4(vW,1.0); vec3 pc=sp.xyz/sp.w*0.5+0.5;
+  if(pc.x<0.0||pc.x>1.0||pc.y<0.0||pc.y>1.0||pc.z>1.0) return 1.0;
+  float lit=0.0;
+  for(int x=-1;x<=1;x++){ for(int y=-1;y<=1;y++){
+    float d=texture2D(t,pc.xy+vec2(float(x),float(y))*texel).r;
+    lit+=(pc.z-0.0012<=d)?1.0:0.0; } }
+  return lit/9.0; }
+vec3 keyLight(vec3 N, vec3 V, vec3 alb, vec3 Ld, float term){
+  float nl=max(dot(N,Ld),0.0); vec3 H=normalize(Ld+V);
+  return (alb*vec3(1.0,0.92,0.78)*nl*0.95+vec3(1.0,0.95,0.85)*pow(max(dot(N,H),0.0),48.0)*nl*0.35)*term*SHW; }
+void main(){
+  vec3 N=normalize(vN); vec3 V=normalize(uCam-vW); vec3 alb=vCol; float rimK=0.5;
+#ifdef GROUND
+  vec2 g=vW.xz*0.22; float chk=mod(floor(g.x)+floor(g.y),2.0);
+  vec2 f=abs(fract(g)-0.5); float edge=smoothstep(0.46,0.5,max(f.x,f.y));
+  alb=mix(vec3(0.16,0.20,0.13),vec3(0.23,0.28,0.18),chk)*(1.0-0.35*edge); rimK=0.0;
+#endif
+  vec3 col=alb*mix(vec3(0.07,0.06,0.05),vec3(0.14,0.20,0.32),N.y*0.5+0.5);
+  // two key lights. Each light's shadow term = sum(weight*map lookup) + the unshadowed remainder, so a tier switch cross-fades
+  float w0=uSW[0], w1=uSW[1], w2=uSW[2];
+  float t0=max(1.0-w0-w2,0.0); if(w0>0.0) t0+=w0*shadowAt(uSh0,uSVP[0],uSTex[0]); if(w2>0.0) t0+=w2*shadowAt(uSh2,uSVP[0],uSTex[2]);
+  float t1=max(1.0-w1,0.0); if(w1>0.0) t1+=w1*shadowAt(uSh1,uSVP[1],uSTex[1]);
+  col+=keyLight(N,V,alb,uSDir[0],t0)+keyLight(N,V,alb,uSDir[1],t1);
+  for(int i=0;i<MAXL;i++){ if(i>=uNumLights) break;
+    vec3 Lv=uLP[i].xyz-vW; float d2=dot(Lv,Lv); vec3 L=Lv*inversesqrt(d2+0.0001);
+    float r=uLP[i].w; float at=clamp(1.0-d2/(r*r),0.0,1.0); at*=at;
+    float nl=max(dot(N,L),0.0); vec3 H=normalize(L+V);
+    col+=uLC[i].rgb*(alb*nl+vec3(pow(max(dot(N,H),0.0),40.0))*0.4)*at; }
+  col+=pow(1.0-max(dot(N,V),0.0),3.0)*vec3(0.10,0.14,0.20)*rimK;
+  float fg=1.0-exp(-length(uCam-vW)*0.0085); col=mix(col,uFog,fg);
+  col=1.0-exp(-col*1.0); col=pow(col,vec3(0.4545));
+  gl_FragColor=vec4(col,1.0);
+}`;
 }
+// blob shadow: one soft dark disc on the ground under every instanced character, drawn at every tier
+const VS_BLOB = `
+attribute vec3 aPos; attribute vec4 aInst; uniform mat4 uVP; uniform float uScale;
+varying vec2 vUV; varying float vH;
+void main(){
+  float r=aInst.w; float h=max(aInst.y-r-(GY),0.0); float s=r*uScale*(1.0+0.10*h/max(r,0.01));
+  vUV=aPos.xz; vH=h/max(r*2.0,0.01);
+  gl_Position=uVP*vec4(aInst.x+aPos.x*s,GY+0.015,aInst.z+aPos.z*s,1.0); }`;
+const FS_BLOB = `varying vec2 vUV; varying float vH; uniform float uStrength;
+void main(){ float a=max(1.0-dot(vUV,vUV),0.0); a*=a; gl_FragColor=vec4(0.02,0.03,0.02,a*uStrength/(1.0+vH*0.5)); }`;
 const VS_PART = `
 attribute vec2 aCorner; attribute vec4 aSeed; uniform mat4 uProj; uniform float uTime; uniform vec2 uHalf; uniform vec2 uSize;
 varying vec2 vUV; varying vec3 vCol;
@@ -410,11 +473,12 @@ void main(){
 const FS_PART = `varying vec2 vUV; varying vec3 vCol; uniform float uInt;
 void main(){ float a=max(1.0-dot(vUV,vUV),0.0); a*=a; gl_FragColor=vec4(vCol*a*uInt,1.0); }`;
 function getProg(o){
-  const key = [o.kind, o.inst?1:0, o.ground?1:0, o.maxL||0, o.nsh||0].join('_');
+  const key = [o.kind, o.inst?1:0, o.ground?1:0, o.maxL||0].join('_');
   let p = progCache[key]; if (p) return p;
-  if (o.kind === 'scene') { const d = { MAXL:Math.max(1,o.maxL) }; if (o.inst) d.INSTANCED = 1; if (o.ground) d.GROUND = 1; if (o.nsh) d.SHW = (1.25/Math.sqrt(o.nsh)).toFixed(3);
-    p = link('scene', VS_SCENE, fsScene(o.nsh||0), d); p.inst = !!o.inst; p.depthOnly = false; }
+  if (o.kind === 'scene') { const d = { MAXL:Math.max(1,o.maxL), SHW:'0.884' }; if (o.inst) d.INSTANCED = 1; if (o.ground) d.GROUND = 1;
+    p = link('scene', VS_SCENE, fsScene(), d); p.inst = !!o.inst; p.depthOnly = false; }
   else if (o.kind === 'depth') { p = link('depth', VS_SCENE, 'void main(){}', { INSTANCED:1 }); p.inst = true; p.depthOnly = true; }
+  else if (o.kind === 'blob') { p = link('blob', VS_BLOB, FS_BLOB, { GY:GROUND_Y.toFixed(3) }); }
   else { p = link('particles', VS_PART, FS_PART, {}); }
   progCache[key] = p; return p;
 }
@@ -450,20 +514,24 @@ function setAttribs(mask){ for (let i = 0; i < 5; i++) { if (mask & (1<<i)) gl.e
 // individual-draw mesh types, in draw order: sphere 768, torus 768, cube 12, cone 32, quad 2 triangles
 const TYPE_TRIS = [768, 768, 12, 32, 2];
 const INST_TRIS = 10000; // one instanced sphere = 50 x 100 x 2 triangles
+const BLOB_TRIS = 2;     // one blob quad per character
+const CHAR_TRIS = INST_TRIS + BLOB_TRIS;
 function initResources(){
   progCache = {}; G = {}; C.alloc = [];
   G.types = [genSphere(16,24), genTorus(24,16), genCube(), genCone(16), genQuad()];
   G.types.forEach((m,i) => { if (m.tris !== TYPE_TRIS[i]) throw new Error('mesh type ' + i + ' has ' + m.tris + ' tris, expected ' + TYPE_TRIS[i]); });
   G.instMesh = genSphere(50,100); if (G.instMesh.tris !== INST_TRIS) throw new Error('instanced mesh tri count ' + G.instMesh.tris);
   G.ground = makeMesh(new Float32Array([-300,GROUND_Y,100,0,1,0, 300,GROUND_Y,100,0,1,0, -300,GROUND_Y,-500,0,1,0, 300,GROUND_Y,-500,0,1,0]), new Uint16Array([0,1,2,2,1,3]));
+  G.blobQuad = makeMesh(new Float32Array([-1,0,-1,0,1,0, 1,0,-1,0,1,0, -1,0,1,0,1,0, 1,0,1,0,1,0]), new Uint16Array([0,2,1,1,2,3]));
   G.corner = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, G.corner); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1,1,-1,-1,1,1,1]), gl.STATIC_DRAW);
   G.ident = new Float32Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]);
-  G.applied = null; G.inst = null; G.indiv = null; G.part = null; G.sh = null; G.prog = null;
+  G.applied = null; G.inst = null; G.indiv = null; G.part = null; G.prog = null;
+  resetShadowFx();
 }
 
 // ---------- scene plan: exact draw / triangle accounting ----------
-// Main camera pass = 1 ground draw (2 tris) + 1 instanced draw (K spheres x 10,000 tris) + I individual draws + 1 particle draw.
-// draws = 1 + 1 + I + 1 (particles on); geometry tris = 2 + K*10000 + sum(individual tris). Particle quads (2 tris each) and
+// Main camera pass = 1 ground draw (2 tris) + 1 instanced draw (K characters x 10,000 tris) + 1 instanced blob-shadow draw (K x 2 tris)
+// + I individual draws + 1 particle draw. draws = 1 + 1 + 1 + I + 1 (particles on); geometry tris = 2 + K*10002 + sum(individual tris). Particle quads (2 tris each) and
 // shadow-pass triangles are counted and reported SEPARATELY and are not part of the 4,000,000.
 function solveIndiv(I, X){
   if (X % 2) return null;
@@ -477,10 +545,10 @@ function solveIndiv(I, X){
   return { counts:[sph, tor, best.b, best.c, e] };
 }
 function planScene(D, T, P){
-  const I = D - 2 - (P > 0 ? 1 : 0); if (I < 0) throw new Error('draws too low for plan');
-  const base = Math.floor((T - 2) / 2 / INST_TRIS);
+  const I = D - 3 - (P > 0 ? 1 : 0); if (I < 0) throw new Error('draws too low for plan'); // ground + instanced characters + blobs (+ particles)
+  const base = Math.floor((T - 2) / 2 / CHAR_TRIS);
   for (let off = 0; off <= base + 5; off++) for (const k of (off ? [base-off, base+off] : [base])) {
-    if (k < 0) continue; const X = T - 2 - k*INST_TRIS; if (X < 0) continue;
+    if (k < 0) continue; const X = T - 2 - k*CHAR_TRIS; if (X < 0) continue;
     const r = solveIndiv(I, X); if (r) return { K:k, I, counts:r.counts };
   }
   throw new Error('No exact plan for draws=' + D + ' tris=' + T);
@@ -508,27 +576,58 @@ function updateLights(n, time){
 }
 
 // ---------- quality sync: runs every frame, rebuilds only what changed ----------
-function qKey(){ return [QUALITY.draws, QUALITY.tris, QUALITY.lights, QUALITY.shadowMaps, QUALITY.shadowSize, QUALITY.particles].join('|'); }
-function freeShadow(){ if (G.sh) { for (let i = 0; i < G.sh.tex.length; i++) { gl.deleteTexture(G.sh.tex[i]); gl.deleteFramebuffer(G.sh.fbo[i]); } G.sh = null; } }
-function buildShadow(n, res){
-  freeShadow(); if (!n) return;
-  if (res > gl.getParameter(gl.MAX_TEXTURE_SIZE)) throw new Error('shadow size ' + res + ' exceeds MAX_TEXTURE_SIZE');
-  const tex = [], fbo = [], vp = new Float32Array(16*n), dir = new Float32Array(3*n), Cn = [0,-2,-18], el = 0.9, ort = ortho(-24,24,-24,24,1,140);
-  for (let i = 0; i < n; i++) {
-    const az = 0.5 + i*2*Math.PI/n, d = [Math.cos(el)*Math.sin(az), Math.sin(el), Math.cos(el)*Math.cos(az)];
-    vp.set(mul(ort, lookAt([Cn[0]+d[0]*60, Cn[1]+d[1]*60, Cn[2]+d[2]*60], Cn, [0,1,0])), i*16); dir[i*3] = d[0]; dir[i*3+1] = d[1]; dir[i*3+2] = d[2];
-    const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, res, res, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    const f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, t, 0);
-    const st = gl.checkFramebufferStatus(gl.FRAMEBUFFER); if (st !== gl.FRAMEBUFFER_COMPLETE) throw new Error('shadow framebuffer incomplete 0x' + st.toString(16));
-    tex.push(t); fbo.push(f);
-    const err = gl.getError(); if (err) throw new Error('GL error 0x' + err.toString(16) + ' allocating shadow map ' + (i+1));
-  }
-  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-  G.sh = { tex, fbo, vp, dir, res, n };
+function qKey(){ return [QUALITY.draws, QUALITY.tris, QUALITY.lights, QUALITY.particles].join('|'); }
+// ---------- shadow tiers: cross-faded switching ----------
+let FX = null;
+function tierWeights(t){ const T = SHADOW_TIERS[t], w = [0,0,0];
+  for (let i = 0; i < T.maps; i++) { const k = SHADOW_SLOTS.findIndex(sl => sl.light === i && sl.res === T.res && sl.spacing === T.pcfSpacingTexels); if (k < 0) throw new Error('no slot for tier ' + t); w[k] = 1; }
+  return w; }
+function resetShadowFx(){
+  const keepTier = FX ? FX.goalTier : clampTier(QUALITY.shadowTier);
+  const ort = ortho(-24,24,-24,24,1,140), Cn = [0,-2,-18], el = 0.9, vp = new Float32Array(32), dir = new Float32Array(6);
+  for (let i = 0; i < 2; i++) { const az = 0.5 + i*Math.PI, d = [Math.cos(el)*Math.sin(az), Math.sin(el), Math.cos(el)*Math.cos(az)];
+    vp.set(mul(ort, lookAt([Cn[0]+d[0]*60, Cn[1]+d[1]*60, Cn[2]+d[2]*60], Cn, [0,1,0])), i*16); dir[i*3] = d[0]; dir[i*3+1] = d[1]; dir[i*3+2] = d[2]; }
+  const vp3 = new Float32Array(48); vp3.set(vp.subarray(0,16),0); vp3.set(vp.subarray(16,32),16); vp3.set(vp.subarray(0,16),32); // slot 2 = light 0 again
+  const w = tierWeights(keepTier), b = SHADOW_TIERS[keepTier].blob;
+  FX = { appliedTier:keepTier, goalTier:keepTier, fading:false, t0:0, w:w.slice(), startW:w.slice(), goalW:w.slice(), blob:{ strength:b.strength, scale:b.scale }, startBlob:Object.assign({}, b), goalBlob:Object.assign({}, b),
+    tex:[null,null,null], fbo:[null,null,null], vp3, dir, dummy:null, switches:[] };
 }
+function ensureSlot(k){
+  if (FX.tex[k]) return; const res = SHADOW_SLOTS[k].res;
+  const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, res, res, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  const f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, t, 0);
+  const st = gl.checkFramebufferStatus(gl.FRAMEBUFFER); gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  if (st !== gl.FRAMEBUFFER_COMPLETE) throw new Error('shadow framebuffer incomplete 0x' + st.toString(16));
+  const err = gl.getError(); if (err) throw new Error('GL error 0x' + err.toString(16) + ' allocating shadow slot ' + k + ' at ' + res);
+  FX.tex[k] = t; FX.fbo[k] = f;
+}
+function dummyDepth(){ if (!FX.dummy) { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, 1, 1, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, new Uint32Array([0xFFFFFFFF]));
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST); FX.dummy = t; } return FX.dummy; }
+function updateShadowFx(nowMs){
+  const want = clampTier(QUALITY.shadowTier); QUALITY.shadowTier = want;
+  if (want !== FX.goalTier) {
+    const from = FX.goalTier, fade = QUALITY.switching.fadeMs;
+    FX.startW = FX.w.slice(); FX.startBlob = Object.assign({}, FX.blob); FX.goalW = tierWeights(want); FX.goalBlob = Object.assign({}, SHADOW_TIERS[want].blob);
+    FX.t0 = nowMs; FX.goalTier = want; FX.fading = fade > 0;
+    FX.switches.push({ t_s:r1(S.running ? elapsed() : 0), from, to:want, fade_ms:fade });
+    if (S.running) logEvent('quality', 'Shadow tier ' + from + ' (' + SHADOW_TIERS[from].name + ') -> ' + want + ' (' + SHADOW_TIERS[want].name + '), cross-fade ' + fade + ' ms');
+    if (!FX.fading) { FX.w = FX.goalW.slice(); FX.blob = Object.assign({}, FX.goalBlob); FX.appliedTier = want; }
+  }
+  if (FX.fading) {
+    let s = (nowMs - FX.t0) / QUALITY.switching.fadeMs;
+    if (s >= 1) { FX.fading = false; FX.w = FX.goalW.slice(); FX.blob = Object.assign({}, FX.goalBlob); FX.appliedTier = FX.goalTier; }
+    else { s = Math.max(0, s); const e = s*s*(3 - 2*s);
+      for (let k = 0; k < 3; k++) FX.w[k] = FX.startW[k] + (FX.goalW[k] - FX.startW[k]) * e;
+      FX.blob.strength = FX.startBlob.strength + (FX.goalBlob.strength - FX.startBlob.strength) * e; FX.blob.scale = FX.startBlob.scale + (FX.goalBlob.scale - FX.startBlob.scale) * e; }
+  }
+  Q_mirror();
+  for (let k = 0; k < 3; k++) if (FX.w[k] > 0 || FX.goalW[k] > 0) ensureSlot(k);
+}
+function Q_mirror(){ const T = SHADOW_TIERS[FX.goalTier]; QUALITY.shadowMaps = T.maps; QUALITY.shadowSize = T.res; }
 function syncQuality(){
   const key = qKey(); if (G.applied === key) return;
   const prev = G.applied ? G.appliedQ : {}; const Qn = Object.assign({}, QUALITY);
@@ -544,18 +643,17 @@ function syncQuality(){
       cols[i*3]=d2[o+4]; cols[i*3+1]=d2[o+5]; cols[i*3+2]=d2[o+6]; }
     G.indiv = { mats, cols, start, tmp:new Float32Array(16) };
   }
-  if (!G.lightsN || prev.lights !== Qn.lights) { if (Qn.lights > 128) throw new Error('lights > 128 not supported'); }
-  if (prev.shadowMaps !== Qn.shadowMaps || prev.shadowSize !== Qn.shadowSize) buildShadow(Qn.shadowMaps, Qn.shadowSize);
+  if (Qn.lights > 128) throw new Error('lights > 128 not supported');
   if (Qn.particles > 0 && (!G.part || G.part.max < Qn.particles)) {
     if (G.part) gl.deleteBuffer(G.part.buf);
     const a = new Uint16Array(Qn.particles*4), rnd = mulberry32(99); for (let i = 0; i < a.length; i++) a[i] = (rnd()*65535)|0;
     const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, a, gl.STATIC_DRAW); G.part = { buf:b, max:Qn.particles, seed:a };
   }
   // compile every program the new state needs now, outside the timed draw path
-  getProg({ kind:'scene', ground:1, maxL:Qn.lights, nsh:Qn.shadowMaps }); getProg({ kind:'scene', inst:1, maxL:Qn.lights, nsh:Qn.shadowMaps }); getProg({ kind:'scene', maxL:Qn.lights, nsh:Qn.shadowMaps });
-  if (Qn.shadowMaps) getProg({ kind:'depth' }); if (Qn.particles) getProg({ kind:'particles' });
+  getProg({ kind:'scene', ground:1, maxL:Qn.lights }); getProg({ kind:'scene', inst:1, maxL:Qn.lights }); getProg({ kind:'scene', maxL:Qn.lights });
+  getProg({ kind:'depth' }); getProg({ kind:'blob' }); if (Qn.particles) getProg({ kind:'particles' });
   const first = !G.applied; G.applied = key; G.appliedQ = Qn;
-  if (!first && S.running) logEvent('quality', 'Quality state changed: ' + JSON.stringify(Qn));
+  if (!first && S.running) logEvent('quality', 'Quality state changed: ' + JSON.stringify(qSnap()));
 }
 
 // ---------- drawing ----------
@@ -569,10 +667,9 @@ function setCommon(p, time){
   gl.uniform3f(U(p,'uSunDir'), SUN[0],SUN[1],SUN[2]); gl.uniform3f(U(p,'uFog'), FOG[0],FOG[1],FOG[2]);
   gl.uniform1i(U(p,'uNumLights'), Qa.lights); gl.uniform4fv(U(p,'uLP'), lpArr.subarray(0, Qa.lights*4)); gl.uniform4fv(U(p,'uLC'), lcArr.subarray(0, Qa.lights*4));
   if (p.inst) gl.uniform1f(U(p,'uTime'), time);
-  if (G.sh && Qa.shadowMaps > 0) {
-    gl.uniformMatrix4fv(U(p,'uSVP'), false, G.sh.vp); gl.uniform3fv(U(p,'uSDir'), G.sh.dir); gl.uniform1f(U(p,'uSTexel'), 1/G.sh.res);
-    for (let i = 0; i < Qa.shadowMaps; i++) { gl.activeTexture(gl.TEXTURE0+i); gl.bindTexture(gl.TEXTURE_2D, G.sh.tex[i]); gl.uniform1i(U(p,'uSh'+i), i); }
-  }
+  gl.uniformMatrix4fv(U(p,'uSVP'), false, FX.vp3.subarray(0,32)); gl.uniform3fv(U(p,'uSDir'), FX.dir);
+  gl.uniform1fv(U(p,'uSTex'), SHADOW_SLOTS.map(sl => sl.spacing / sl.res)); gl.uniform1fv(U(p,'uSW'), FX.w);
+  for (let k = 0; k < 3; k++) { gl.activeTexture(gl.TEXTURE0+k); gl.bindTexture(gl.TEXTURE_2D, FX.tex[k] && FX.w[k] > 0 ? FX.tex[k] : dummyDepth()); gl.uniform1i(U(p,'uSh'+k), k); }
 }
 function drawInstanced(){
   bindMesh(G.instMesh); gl.bindBuffer(gl.ARRAY_BUFFER, G.inst.buf);
@@ -581,16 +678,25 @@ function drawInstanced(){
   gl.drawElementsInstanced(gl.TRIANGLES, G.instMesh.count, gl.UNSIGNED_SHORT, 0, G.inst.n);
 }
 function shadowPasses(time){
-  const Qa = G.appliedQ, p = getProg({ kind:'depth' });
+  const p = getProg({ kind:'depth' });
   gl.useProgram(p);
-  for (let u = 0; u < Qa.shadowMaps; u++) { gl.activeTexture(gl.TEXTURE0+u); gl.bindTexture(gl.TEXTURE_2D, null); }
+  for (let u = 0; u < 3; u++) { gl.activeTexture(gl.TEXTURE0+u); gl.bindTexture(gl.TEXTURE_2D, null); }
   gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.colorMask(false,false,false,false); gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(2,4);
   gl.uniform1f(U(p,'uTime'), time);
-  for (let i = 0; i < Qa.shadowMaps; i++) {
-    gl.bindFramebuffer(gl.FRAMEBUFFER, G.sh.fbo[i]); gl.viewport(0,0,G.sh.res,G.sh.res); gl.clear(gl.DEPTH_BUFFER_BIT);
-    gl.uniformMatrix4fv(U(p,'uVP'), false, G.sh.vp.subarray(i*16, i*16+16)); drawInstanced();
+  for (let k = 0; k < 3; k++) {
+    if (!(FX.w[k] > 0)) continue; const res = SHADOW_SLOTS[k].res;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, FX.fbo[k]); gl.viewport(0,0,res,res); gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.uniformMatrix4fv(U(p,'uVP'), false, FX.vp3.subarray(k*16, k*16+16)); drawInstanced();
   }
   gl.disable(gl.POLYGON_OFFSET_FILL); gl.colorMask(true,true,true,true); gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+}
+function drawBlobs(){
+  const p = getProg({ kind:'blob' }); gl.useProgram(p);
+  gl.disable(gl.CULL_FACE); gl.depthMask(false); gl.depthFunc(gl.LEQUAL); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  gl.uniformMatrix4fv(U(p,'uVP'), false, camVP); gl.uniform1f(U(p,'uStrength'), FX.blob.strength); gl.uniform1f(U(p,'uScale'), FX.blob.scale);
+  bindMesh(G.blobQuad); gl.bindBuffer(gl.ARRAY_BUFFER, G.inst.buf); gl.vertexAttribPointer(2,4,gl.FLOAT,false,32,0); gl.vertexAttribDivisor(2,1); setAttribs(5);
+  gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0, G.inst.n);
+  gl.disable(gl.BLEND); gl.depthMask(true); gl.depthFunc(gl.LESS); gl.enable(gl.CULL_FACE);
 }
 function drawIndividual(p){
   const d = G.indiv, loc1 = U(p,'uModel'), loc2 = U(p,'uColor'), m = d.mats, col = d.cols; setAttribs(3);
@@ -610,18 +716,19 @@ function drawParticles(time, n){
   gl.disable(gl.BLEND); gl.depthMask(true); gl.enable(gl.DEPTH_TEST);
 }
 function drawScene(t){
-  syncQuality();
+  syncQuality(); updateShadowFx(t);
   const Qa = G.appliedQ, time = t/1000;
   updateCamera(time); updateLights(Qa.lights, time);
-  if (Qa.shadowMaps > 0) shadowPasses(time);
+  if (FX.w[0] > 0 || FX.w[1] > 0 || FX.w[2] > 0) shadowPasses(time);
   gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0,0,W,H);
   gl.clearColor(FOG[0],FOG[1],FOG[2],1); gl.depthMask(true); gl.colorMask(true,true,true,true); gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
   gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK); gl.disable(gl.BLEND);
-  const gp = getProg({ kind:'scene', ground:1, maxL:Qa.lights, nsh:Qa.shadowMaps }); gl.useProgram(gp); setCommon(gp, time);
+  const gp = getProg({ kind:'scene', ground:1, maxL:Qa.lights }); gl.useProgram(gp); setCommon(gp, time);
   gl.uniformMatrix4fv(U(gp,'uModel'), false, G.ident); gl.uniform4f(U(gp,'uColor'), 1,1,1,1); bindMesh(G.ground); setAttribs(3);
   gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0);
-  if (G.inst.n > 0) { const ip = getProg({ kind:'scene', inst:1, maxL:Qa.lights, nsh:Qa.shadowMaps }); gl.useProgram(ip); setCommon(ip, time); drawInstanced(); }
-  if (G.indiv.start[5] > 0) { const dp = getProg({ kind:'scene', maxL:Qa.lights, nsh:Qa.shadowMaps }); gl.useProgram(dp); setCommon(dp, time); drawIndividual(dp); }
+  if (G.inst.n > 0) { const ip = getProg({ kind:'scene', inst:1, maxL:Qa.lights }); gl.useProgram(ip); setCommon(ip, time); drawInstanced(); }
+  if (G.indiv.start[5] > 0) { const dp = getProg({ kind:'scene', maxL:Qa.lights }); gl.useProgram(dp); setCommon(dp, time); drawIndividual(dp); }
+  if (G.inst.n > 0) drawBlobs();
   if (Qa.particles > 0) drawParticles(time, Qa.particles);
 }
 
@@ -666,7 +773,8 @@ async function start(){
   catch (err) { S.info.glError = err.message; showErr('GL failed: ' + err.message); $('run').classList.remove('on'); $('start').classList.add('on'); return; }
   const dbg = gl.getExtension('WEBGL_debug_renderer_info');
   const nativeW = Math.round(cssW * (window.devicePixelRatio || 1)), nativeH = Math.round(cssH * (window.devicePixelRatio || 1));
-  S.mode = 'WebGL2';
+  S.mode = 'WebGL2'; S.info.shadow_tier_at_start = QUALITY.shadowTier;
+  S.info.quality_at_start = qSnap();
   S.info = Object.assign(S.info, { renderer:S.mode, gpu:dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : 'not available', build:BUILD,
     drawingBuffer_requested:TARGET_W + 'x' + TARGET_H, drawingBufferWidth:gl.drawingBufferWidth, drawingBufferHeight:gl.drawingBufferHeight,
     canvasAttr:cv.width + 'x' + cv.height, devicePixelRatio:window.devicePixelRatio || 1, cssViewport:cssW + 'x' + cssH, viewport_times_dpr:nativeW + 'x' + nativeH,
@@ -686,11 +794,12 @@ function frame(now){
   if (!S.running) return;
   S.raf = requestAnimationFrame(frame);
   if (S.ctxLost) { S.lastFrame = 0; return; }
-  if (S.lastFrame) { const d = now - S.lastFrame; if (d < 10000) S.frameDeltas.push(d); }
+  let dFrame = null; if (S.lastFrame) { dFrame = now - S.lastFrame; if (dFrame < 10000) S.frameDeltas.push(dFrame); else dFrame = null; }
   S.lastFrame = now;
   C.begin();
   try { drawScene(now); } catch (err) { logEvent('error', 'Draw failed: ' + err.message); showErr('Draw failed: ' + err.message); finish('error'); return; }
   C.end();
+  if (dFrame !== null && FX && !FX.fading) { const t = FX.goalTier; (S.tierDeltas[t] = S.tierDeltas[t] || []); if (S.tierDeltas[t].length < 300000) S.tierDeltas[t].push(dFrame); }
 }
 function tick(){
   if (!S.running) return;
@@ -703,10 +812,16 @@ function countsSnapshot(){
   const l = C.last, w = C.win; if (!l) return null;
   const c = { draws_main:l.draws_main, draws_main_instanced:l.instanced_draws_main, draws_shadow:l.draws_shadow, tris_geometry:l.tris_geometry, tris_particle_quads:l.tris_particle_quads, tris_shadow:l.tris_shadow,
     lights_active:l.lights_active, light_uniform_vecs:l.light_uniform_vecs, shadow_passes:l.shadow_passes, shadow_pass_sizes:l.shadow_pass_sizes.join(','), particles_live:l.particles_live,
+    blob_draws:l.blob_draws, blob_instances:l.blob_instances, character_instances:l.character_instances, shadow_tier:FX ? FX.goalTier : null, shadow_tier_transition_frames_total:C.transitionFrames || 0,
     frames_counted:w ? w.n : 0, stable_in_window:true };
   if (w) { for (const k of Object.keys(w.min)) if (w.min[k] !== w.max[k]) c.stable_in_window = false; if (!c.stable_in_window) { c.min = w.min; c.max = w.max; } if (w.sizes.size > 1) { c.stable_in_window = false; c.shadow_size_variants = [...w.sizes]; } }
   return c;
 }
+function pctile(sorted, p){ const i = Math.ceil(p*sorted.length) - 1; return sorted[Math.max(0, Math.min(sorted.length-1, i))]; }
+function framePct(d){ if (!d.length) return null; const a = d.slice().sort((x,y)=>x-y), n = a.length, med = n % 2 ? a[(n-1)/2] : (a[n/2-1]+a[n/2])/2;
+  return { median:r1(med), p95:r1(pctile(a,0.95)), p99:r1(pctile(a,0.99)), max:r1(a[n-1]), frames:n }; }
+function tierStats(){ const o = {}; SHADOW_TIERS.forEach((T,i) => { const d = S.tierDeltas[i]; if (d && d.length) { const f = framePct(d), sum = d.reduce((a,b)=>a+b,0);
+  o[i] = { name:T.name, frames:f.frames, median_ms:f.median, p95_ms:f.p95, p99_ms:f.p99, max_ms:f.max, fps_avg:r1(1000/(sum/d.length)) }; } }); return o; }
 function takeSample(e){
   const win = e - S.lastSampleT;
   const d = S.frameDeltas; S.frameDeltas = [];
@@ -719,7 +834,7 @@ function takeSample(e){
   const paused = S.hiddenInWindow || document.hidden; S.hiddenInWindow = document.hidden;
   const s = { t_s:r1(e), elapsed:fmt(e), fps_avg:r1(fps), fps_1pct_low:r1(low), worst_frame_ms:r1(worst), frames:d.length,
     battery_pct:S.batt.level == null ? null : Math.round(S.batt.level * 1000) / 10, charging:S.batt.charging, visible_whole_window:!paused,
-    counts:countsSnapshot(), quality:Object.assign({}, QUALITY) };
+    frame_ms:framePct(d), counts:countsSnapshot(), quality:qSnap() };
   S.samples.push(s); S.lastSampleT = e; C.win = null;
   if (fps != null) { S.liveFps.push(fps); if (S.liveFps.length > 60) S.liveFps.shift(); }
   autosave(false);
@@ -742,7 +857,9 @@ function updateOverlay(e){
     'tris    ' + mk(l.tris_geometry, q.tris) + '\n' +
     '        +' + nf(l.tris_particle_quads) + ' particle quad, +' + nf(l.tris_shadow) + ' shadow\n' +
     'lights  ' + mk(l.lights_active, q.lights) + ' (' + l.light_uniform_vecs + ' vec4 uploaded)\n' +
-    'shadow  ' + mk(l.shadow_passes, q.shadowMaps) + ' passes @ ' + (sizes || '–') + '\n' +
+    'shadow  tier ' + FX.goalTier + ' ' + SHADOW_TIERS[FX.goalTier].name + (FX.fading ? ' (cross-fading)' : '') + '\n' +
+    '        ' + (FX.fading ? l.shadow_passes : mk(l.shadow_passes, q.shadowMaps)) + ' passes @ ' + (sizes || '–') + '\n' +
+    'blobs   ' + mk(l.blob_instances, l.character_instances) + ' (one per character)\n' +
     'particl ' + mk(l.particles_live, q.particles) + '\n' +
     'frames matching budget ' + nf(C.matchFrames) + '/' + nf(C.totalFrames);
 }
@@ -865,13 +982,14 @@ function drawChart(A){
 function json(partial){
   return JSON.stringify({ tool:'SlimeTrail budget-scene stress test', build:BUILD, partial:!!partial, tester:S.tester, info:S.info, planned_s:S.durS, actual_s:r1(S.actualS != null ? S.actualS : (S.running ? elapsed() : 0)), end_reason:S.reason || (partial ? 'in progress or interrupted' : null),
     battery_api:S.batt.api, onBudgetSample_calls:S.hookCalls || 0,
-    budget:{ quality_state_at_start:S.info.quality_at_start || Object.assign({}, QUALITY),
+    budget:{ quality_state_at_start:S.info.quality_at_start || qSnap(), quality_state_now:qSnap(), switching_proposed_data_only:SHADOW_SWITCHING,
+      shadow_tiers:SHADOW_TIERS, shadow_tier_switches:FX ? FX.switches : [], shadow_tier_stats:tierStats(),
       definitions:'draws = every draw call in the camera pass (ground 1 + instanced 1 + individual + particles 1). tris_geometry = triangles submitted by non-particle camera-pass draws (ground 2 + instanced + individual). Particle quad triangles (2 per particle) and shadow-pass draws/triangles are counted separately. Shadow casters = the instanced spheres only. All counts are measured by wrapping the GL draw calls each frame.',
       plan:G && G.plan ? { instanced_spheres:G.plan.K, individual_draws:G.plan.I, individual_by_type:{ sphere768:G.plan.counts[0], torus768:G.plan.counts[1], cube12:G.plan.counts[2], cone32:G.plan.counts[3], quad2:G.plan.counts[4] } } : null,
       shadow_texture_allocations:C.alloc.slice(0,8), check:{ frames_counted:C.totalFrames, frames_matching_all_budget_numbers:C.matchFrames, first_mismatch:C.firstMismatch } },
     summary:S.summary, flags:S.flags, events:S.events, samples:S.samples }, null, 2);
 }
-window.__stress.json = json; window.__stress.Q = QUALITY; window.__stress.C = C; window.__stress.hook = () => onBudgetSample;
+window.__stress.fx = () => FX; window.__stress.json = json; window.__stress.Q = QUALITY; window.__stress.C = C; window.__stress.hook = () => onBudgetSample;
 const AUTOSAVE_KEY = 'slimetrail.budgetscene.autosave';
 function autosave(final){ try { localStorage.setItem(AUTOSAVE_KEY, JSON.stringify({ final:!!final, savedAt:new Date().toISOString(), json:json(!final) })); } catch (e) {} }
 function dl(name, text, type){ const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name;
@@ -886,7 +1004,6 @@ $('copyBtn').addEventListener('click', () => copyText($('sumText').value, 'Summa
   if (sv && sv.json && !sv.final) { $('recover').style.display = 'block'; $('recoverTxt').textContent = 'A run saved at ' + new Date(sv.savedAt).toLocaleString() + ' did NOT finish (tab closed or crashed). Its partial results were autosaved on this phone.';
     $('recoverBtn').addEventListener('click', () => dl('budget-scene-log-partial-' + stamp() + '.json', sv.json, 'application/json')); } } catch (e) {} })();
 // record the quality state the run starts with
-S.info.quality_at_start = Object.assign({}, QUALITY);
 
 if (qs.get('autostart') === '1') { ans.loc = ans.loc || 'other'; ans.apps = ans.apps || 'none'; ans.chg = ans.chg || 'no'; start(); }
 })();
