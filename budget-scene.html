@@ -67,7 +67,7 @@
 
 <section id="start" class="screen on">
   <h1>Budget Scene Stress Test</h1>
-  <p class="note">One combined scene, all at once, for <b id="durTxt">20:00</b>: <b>5,000</b> draw calls, <b>4,000,000</b> triangles, <b>16</b> lights, <b>two 2048×2048</b> shadow maps and <b>200,000</b> particles, at a full <b>1080×2340</b> drawing buffer. No automatic quality step-down. Logs every 5 s. Nothing leaves the phone.</p>
+  <p class="note">One combined scene, all at once, for <b id="durTxt">20:00</b>: <b id="nDraws">5,000</b> draw calls, <b id="nTris">4,000,000</b> triangles, <b id="nLights">16</b> lights, <b id="nShadow">two 2048×2048</b> shadow maps and <b id="nParts">200,000</b> particles<span id="loadNote"></span>, at a full <b>1080×2340</b> drawing buffer. No automatic quality step-down. Logs every 5 s. Nothing leaves the phone.</p>
 
   <div id="errBox"></div>
   <div class="group" id="recover">
@@ -98,6 +98,14 @@
       <button class="chip" data-v="yes">Charging</button><button class="chip" data-v="no">Not charging</button>
     </div>
     <div id="chgNote" class="note" style="font-size:.85rem;margin:8px 0 0">Checking the Battery API…</div>
+  </div>
+
+  <div class="group">
+    <label class="t">Load multiplier (1x = the full provisional budget)</label>
+    <div class="chips" id="loadChips"></div>
+    <label class="t" style="margin-top:10px">Extra per-pixel shading (separate; 1x = none added)</label>
+    <div class="chips" id="pixChips"></div>
+    <div class="note" style="font-size:.85rem;margin:8px 0 0">Load scales draw calls, triangles, particles and lights together. Shadow maps follow the shadow tier, not the load. Details in load-multiplier.md.</div>
   </div>
 
   <div class="group">
@@ -175,6 +183,10 @@
      only fadeMs plus a pointer: triggers and cool-downs live in Battery and Power Management's
      /workspace/projects/s24-stress-test/quality-stepdown-triggers.md, not in this page.
      ?tier=N picks the starting tier, ?debug=1 shows force buttons in the run overlay.
+   * LOAD MULTIPLIER (see load-multiplier.md): ?load=0.25..4 or the start-screen chips. Scales draws, triangles, particles and
+     lights from BASE_BUDGET (1x = 5,000 / 4,000,000 / 200,000 / 16) when the run starts; lights are capped by the device's
+     MAX_FRAGMENT_UNIFORM_VECTORS and the cap is recorded. Shadow maps follow the shadow tier only. ?pix=1..4 (separate) adds
+     invisible extra per-pixel light math; 1x adds nothing. The budget check compares against the multiplied QUALITY values.
    ===================================================================================== */
 const BUILD = '2026-12-11 v1.0.0';
 const qs = new URLSearchParams(location.search);
@@ -202,12 +214,54 @@ const SHADOW_SWITCHING = {
   calm_mode:'separate switch, not read or written by shadow tiers'
 };
 const QUALITY = { draws:5000, tris:4000000, lights:16, shadowTier:0, shadowMaps:2, shadowSize:2048, particles:200000, switching:SHADOW_SWITCHING };
+// ---------- load multiplier (see load-multiplier.md) ----------
+// BASE_BUDGET is 1x. The multiplier scales draws, triangles, particles and lights (lights capped by the device's fragment uniform
+// limit). Shadow maps are NOT scaled: they follow QUALITY.shadowTier. Extra per-pixel shading is a SEPARATE setting (pixelCost),
+// 1x adds nothing, so 1x/1x builds exactly the same shaders and scene as before.
+const BASE_BUDGET = { draws:5000, tris:4000000, lights:16, particles:200000 };
+const LOAD_STEPS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4], LOAD_MIN = 0.25, LOAD_MAX = 4;
+const PIX_STEPS = [1, 1.5, 2, 3, 4], PIX_MIN = 1, PIX_MAX = 4;
+const LIGHT_RESERVED_VEC4 = 32, LIGHT_HARD_CAP = 128; // vec4 slots kept for the scene shader's other uniforms; lpArr/lcArr size
+const clampTo = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(v*100)/100));
+const LOAD = { multiplier:1, source:'default', requested:null, pixelCost:1, pixelSource:'default', pixelRequested:null };
+(function parseLoad(){
+  const l = qs.get('load'); if (l != null) { const v = parseFloat(l); LOAD.requested = l; if (isFinite(v)) { LOAD.multiplier = clampTo(v, LOAD_MIN, LOAD_MAX); LOAD.source = 'url'; } }
+  const x = qs.get('pix'); if (x != null) { const v = parseFloat(x); LOAD.pixelRequested = x; if (isFinite(v)) { LOAD.pixelCost = clampTo(v, PIX_MIN, PIX_MAX); LOAD.pixelSource = 'url'; } }
+})();
+function loadTargets(m, maxFragVec){
+  const cap = Math.min(LIGHT_HARD_CAP, Math.max(1, Math.floor(((maxFragVec || 224) - LIGHT_RESERVED_VEC4) / 2)));
+  const lr = Math.max(1, Math.round(BASE_BUDGET.lights * m));
+  return { draws:Math.round(BASE_BUDGET.draws * m), tris:2 * Math.round(BASE_BUDGET.tris * m / 2), particles:Math.round(BASE_BUDGET.particles * m),
+    lights:Math.min(lr, cap), lights_requested:lr, lights_cap:cap, lights_capped:lr > cap };
+}
+// Extra per-pixel work: (pixelCost - 1) x lights additional point-light evaluations per lit camera-pass fragment, added at 1e-6 weight
+// (invisible). PIXR full-or-partial repeats of the light loop; the last repeat stops after PIXLAST lights.
+function pixPlan(maxL){
+  const extra = (LOAD.pixelCost - 1) * maxL; if (extra <= 0) return null;
+  const R = Math.ceil(LOAD.pixelCost - 1 - 1e-9), last = Math.round(extra - (R - 1) * maxL);
+  return { PIXR:R, PIXLAST:Math.max(1, Math.min(maxL, last)), extra_evals:(R - 1) * maxL + Math.max(1, Math.min(maxL, last)) };
+}
+function applyLoad(maxFragVec){
+  const t = loadTargets(LOAD.multiplier, maxFragVec);
+  QUALITY.draws = t.draws; QUALITY.tris = t.tris; QUALITY.lights = t.lights; QUALITY.particles = t.particles;
+  const overridden = applyTestQ();
+  const pp = pixPlan(QUALITY.lights);
+  const info = { multiplier:LOAD.multiplier, source:LOAD.source, url_value:LOAD.requested, range:[LOAD_MIN, LOAD_MAX], steps:LOAD_STEPS,
+    scales:'draws, triangles, particles, lights (x multiplier); shadow maps follow the shadow tier, not the load',
+    base_1x:BASE_BUDGET, targets:{ draws:QUALITY.draws, tris:QUALITY.tris, lights:QUALITY.lights, particles:QUALITY.particles },
+    lights_requested:t.lights_requested, lights_cap:t.lights_cap, lights_capped:t.lights_capped, max_fragment_uniform_vectors:maxFragVec || null,
+    pixel_cost:LOAD.pixelCost, pixel_cost_source:LOAD.pixelSource, pixel_cost_url_value:LOAD.pixelRequested,
+    pixel_extra_light_evals_per_fragment:pp ? pp.extra_evals : 0, test_q_override:overridden };
+  if (t.lights_capped) logEvent('load', 'Lights capped at ' + t.lights_cap + ' (wanted ' + t.lights_requested + ') by MAX_FRAGMENT_UNIFORM_VECTORS=' + maxFragVec);
+  return info;
+}
 function qSnap(){ const o = Object.assign({}, QUALITY); delete o.switching; const T = SHADOW_TIERS[Math.max(0, Math.min(SHADOW_TIERS.length-1, o.shadowTier|0))]; o.shadowMaps = T.maps; o.shadowSize = T.res; return o; } // derived fields always follow the tier
 const clampTier = t => Math.max(0, Math.min(SHADOW_TIERS.length-1, t|0));
-(function testOverrides(){ // test only: ?q=draws:500,tris:200000,particles:2000,lights:4
+function applyTestQ(){ // test only: ?q=draws:500,tris:200000,particles:2000,lights:4 (wins over the load multiplier)
   const q = qs.get('q'); if (q) q.split(',').forEach(kv => { const [k,v] = kv.split(':'); if (k in QUALITY && k !== 'switching') QUALITY[k] = +v; });
-  if (qs.get('tier') != null) QUALITY.shadowTier = clampTier(+qs.get('tier'));
-})();
+  return q || null;
+}
+(function testOverrides(){ applyTestQ(); if (qs.get('tier') != null) QUALITY.shadowTier = clampTier(+qs.get('tier')); })();
 function onBudgetSample(sample){ /* intentionally empty: hook for a future quality step-down. */ }
 
 let chosenMin = PLANNED_MIN;
@@ -240,6 +294,16 @@ $('chgChips').addEventListener('click', e => { if (!e.target.dataset.v) return; 
 $('durTxt').textContent = fmt(chosenMin * 60) + (chosenMin !== PLANNED_MIN ? ' (test override)' : '');
 $('tierChips').addEventListener('click', e => { if (e.target.dataset.v == null) return; QUALITY.shadowTier = clampTier(+e.target.dataset.v); selChips($('tierChips'), QUALITY.shadowTier); });
 selChips($('tierChips'), QUALITY.shadowTier);
+function chipsFor(box, steps, cur){ box.innerHTML = steps.map(v => '<button class="chip" data-v="' + v + '">' + v + 'x</button>').join('');
+  if (!steps.includes(cur)) box.insertAdjacentHTML('beforeend', '<button class="chip" data-v="' + cur + '">' + cur + 'x (URL)</button>'); selChips(box, cur); }
+function renderLoadNote(){ const t = loadTargets(LOAD.multiplier, 9999), T = SHADOW_TIERS[QUALITY.shadowTier];
+  $('nDraws').textContent = nf(t.draws); $('nTris').textContent = nf(t.tris); $('nLights').textContent = t.lights_requested; $('nParts').textContent = nf(t.particles);
+  $('nShadow').textContent = (T.maps === 2 ? 'two ' : 'one ') + T.res + '×' + T.res;
+  $('loadNote').textContent = (LOAD.multiplier !== 1 ? ' (load ' + LOAD.multiplier + 'x of the full provisional budget)' : '') + (LOAD.pixelCost !== 1 ? ', extra per-pixel shading ' + LOAD.pixelCost + 'x' : ''); }
+chipsFor($('loadChips'), LOAD_STEPS, LOAD.multiplier); chipsFor($('pixChips'), PIX_STEPS, LOAD.pixelCost); renderLoadNote();
+$('loadChips').addEventListener('click', e => { if (e.target.dataset.v == null) return; LOAD.multiplier = +e.target.dataset.v; LOAD.source = 'start screen'; selChips($('loadChips'), LOAD.multiplier); renderLoadNote(); });
+$('pixChips').addEventListener('click', e => { if (e.target.dataset.v == null) return; LOAD.pixelCost = +e.target.dataset.v; LOAD.pixelSource = 'start screen'; selChips($('pixChips'), LOAD.pixelCost); renderLoadNote(); });
+$('tierChips').addEventListener('click', renderLoadNote);
 if (qs.get('debug') === '1') { $('dbg').style.display = 'block'; $('dbg').addEventListener('click', e => { const t = e.target.dataset.tier; if (t == null) return; QUALITY.shadowTier = clampTier(+t); }); }
 $('updateBtn').addEventListener('click', () => { location.reload(); });
 
@@ -442,6 +506,16 @@ void main(){
     float r=uLP[i].w; float at=clamp(1.0-d2/(r*r),0.0,1.0); at*=at;
     float nl=max(dot(N,L),0.0); vec3 H=normalize(L+V);
     col+=uLC[i].rgb*(alb*nl+vec3(pow(max(dot(N,H),0.0),40.0))*0.4)*at; }
+#ifdef PIXR
+  vec3 xa=vec3(0.0);
+  for(int rr=0;rr<PIXR;rr++){ vec3 Pw=vW+vec3(float(rr+1)*0.001);
+    for(int i=0;i<MAXL;i++){ if(i>=uNumLights) break; if(rr==PIXR-1 && i>=PIXLAST) break;
+      vec3 Lv=uLP[i].xyz-Pw; float d2=dot(Lv,Lv); vec3 L=Lv*inversesqrt(d2+0.0001);
+      float r=uLP[i].w; float at=clamp(1.0-d2/(r*r),0.0,1.0); at*=at;
+      float nl=max(dot(N,L),0.0); vec3 H=normalize(L+V);
+      xa+=uLC[i].rgb*(alb*nl+vec3(pow(max(dot(N,H),0.0),40.0))*0.4)*at; } }
+  col+=xa*0.000001;
+#endif
   col+=pow(1.0-max(dot(N,V),0.0),3.0)*vec3(0.10,0.14,0.20)*rimK;
   float fg=1.0-exp(-length(uCam-vW)*0.0085); col=mix(col,uFog,fg);
   col=1.0-exp(-col*1.0); col=pow(col,vec3(0.4545));
@@ -472,9 +546,10 @@ void main(){
 const FS_PART = `varying vec2 vUV; varying vec3 vCol; uniform float uInt;
 void main(){ float a=max(1.0-dot(vUV,vUV),0.0); a*=a; gl_FragColor=vec4(vCol*a*uInt,1.0); }`;
 function getProg(o){
-  const key = [o.kind, o.inst?1:0, o.ground?1:0, o.maxL||0].join('_');
+  const pp = o.kind === 'scene' ? pixPlan(Math.max(1, o.maxL)) : null;
+  const key = [o.kind, o.inst?1:0, o.ground?1:0, o.maxL||0].join('_') + (pp ? '_px' + pp.PIXR + '_' + pp.PIXLAST : '');
   let p = progCache[key]; if (p) return p;
-  if (o.kind === 'scene') { const d = { MAXL:Math.max(1,o.maxL), SHW:'0.884' }; if (o.inst) d.INSTANCED = 1; if (o.ground) d.GROUND = 1;
+  if (o.kind === 'scene') { const d = { MAXL:Math.max(1,o.maxL), SHW:'0.884' }; if (o.inst) d.INSTANCED = 1; if (o.ground) d.GROUND = 1; if (pp) { d.PIXR = pp.PIXR; d.PIXLAST = pp.PIXLAST; }
     p = link('scene', VS_SCENE, fsScene(), d); p.inst = !!o.inst; p.depthOnly = false; }
   else if (o.kind === 'depth') { p = link('depth', VS_SCENE, 'void main(){}', { INSTANCED:1 }); p.inst = true; p.depthOnly = true; }
   else if (o.kind === 'blob') { p = link('blob', VS_BLOB, FS_BLOB, { GY:GROUND_Y.toFixed(3) }); }
@@ -768,7 +843,7 @@ async function start(){
   if (!qs.get('nofs')) { try { await document.documentElement.requestFullscreen({ navigationUI:'hide' }); await new Promise(r => setTimeout(r, 450)); } catch (e) {} }
   $('start').classList.remove('on'); $('run').classList.add('on');
   sizeBuffer();
-  try { if (!createGL()) throw new Error('WebGL2 context creation failed'); initResources(); LIGHTS = genLights(); }
+  try { if (!createGL()) throw new Error('WebGL2 context creation failed'); S.info.load = applyLoad(gl.getParameter(gl.MAX_FRAGMENT_UNIFORM_VECTORS)); initResources(); LIGHTS = genLights(); }
   catch (err) { S.info.glError = err.message; showErr('GL failed: ' + err.message); $('run').classList.remove('on'); $('start').classList.add('on'); return; }
   const dbg = gl.getExtension('WEBGL_debug_renderer_info');
   const nativeW = Math.round(cssW * (window.devicePixelRatio || 1)), nativeH = Math.round(cssH * (window.devicePixelRatio || 1));
@@ -850,7 +925,9 @@ function updateOverlay(e){
   const l = C.last; if (!l) { $('counts').textContent = 'waiting for first frame…'; return; }
   const q = QUALITY, mk = (v, b) => '<span class="' + (v === b ? 'ok' : 'bad') + '">' + nf(v) + '</span>/' + nf(b);
   const sizes = l.shadow_pass_sizes.join(' ');
+  const LI = S.info.load || {};
   $('counts').innerHTML = 'counted per frame / budget\n' +
+    'load    ' + LI.multiplier + 'x' + (LI.pixel_cost !== 1 ? ', pixel cost ' + LI.pixel_cost + 'x (+' + LI.pixel_extra_light_evals_per_fragment + ' light evals/px)' : '') + (LI.lights_capped ? ', lights capped at ' + LI.lights_cap : '') + '\n' +
     'buffer  ' + gl.drawingBufferWidth + '×' + gl.drawingBufferHeight + ' (want ' + TARGET_W + '×' + TARGET_H + ')\n' +
     'draws   ' + mk(l.draws_main, q.draws) + '  (+' + l.draws_shadow + ' shadow)\n' +
     'tris    ' + mk(l.tris_geometry, q.tris) + '\n' +
@@ -931,6 +1008,7 @@ function buildSummary(){
     ['FPS start (' + winTxt + ')', A.fpsStart == null ? 'n/a' : A.fpsStart.toFixed(1)],
     ['FPS end (' + endTxt + ')', A.fpsEnd == null ? 'n/a' : A.fpsEnd.toFixed(1) + ' (' + pct(A.fpsStart, A.fpsEnd) + ')'],
     ['Throttling set in', A.throttleAt == null ? 'Not detected' : 'at ' + fmt(A.throttleAt) + ' elapsed'],
+    ['Load multiplier', loadLine()],
     ['Budget counted (last frame)', li ? nf(li.draws_main) + ' draws · ' + nf(li.tris_geometry) + ' tris (+' + nf(li.tris_particle_quads) + ' particle quad tris) · ' + li.lights_active + ' lights · ' + li.shadow_passes + ' shadow passes @ ' + li.shadow_pass_sizes.join(' ') + ' · ' + nf(li.particles_live) + ' particles' : 'no frames'],
     ['Frames matching budget', nf(C.matchFrames) + ' of ' + nf(C.totalFrames) + (C.matchFrames === C.totalFrames && C.totalFrames ? ' (all)' : ' (MISMATCH, see export)')],
     ['Samples', S.samples.length + ' every ' + SAMPLE_S + ' s' + (A.pausedSamples ? ' · ' + A.pausedSamples + ' paused/hidden (excluded from FPS stats)' : '') + (A.noFrameSamples ? ' · ' + A.noFrameSamples + ' with under 3 frames (excluded)' : '')]
@@ -948,6 +1026,7 @@ function textSummary(A, winTxt, endTxt){
   L.push('S24 budget-scene stress test — ' + new Date().toLocaleString());
   L.push('Run: ' + fmt(A.dur) + ' of ' + fmt(S.durS) + (S.reason === 'stopped' ? ' (stopped early)' : '') + ', ' + S.mode + ', buffer ' + S.info.canvasPx);
   L.push('Tester: ' + S.tester.location + ', apps ' + S.tester.background_apps + ', charging ' + (S.tester.charging_reported ? 'yes' : 'no'));
+  L.push('Load: ' + loadLine());
   L.push('Budget counted: ' + (li ? li.draws_main + ' draws, ' + li.tris_geometry + ' tris, ' + li.lights_active + ' lights, ' + li.shadow_passes + ' shadow passes (' + li.shadow_pass_sizes.join(' ') + '), ' + li.particles_live + ' particles' : 'none') + '; ' + C.matchFrames + '/' + C.totalFrames + ' frames matched');
   L.push('Battery: ' + (A.bS == null ? 'Battery API not available' : (A.bS*100).toFixed(0) + '% -> ' + (A.bE*100).toFixed(0) + '%, drop ' + A.drop.toFixed(1) + ' pts' + (A.dur >= 60 ? ' (' + A.perHour.toFixed(1) + ' %/h)' : '')) + ' [' + S.batt.api + ']');
   L.push('FPS avg ' + (A.fpsOverall == null ? 'n/a' : A.fpsOverall.toFixed(1)) + ' | ' + winTxt + ': ' + (A.fpsStart == null ? 'n/a' : A.fpsStart.toFixed(1)) + ' | ' + endTxt + ': ' + (A.fpsEnd == null ? 'n/a' : A.fpsEnd.toFixed(1)));
@@ -978,10 +1057,12 @@ function drawChart(A){
 }
 
 // ---------- export + autosave ----------
+function loadLine(){ const LI = S.info.load; if (!LI) return 'not applied';
+  return LI.multiplier + 'x (' + LI.source + ') -> targets ' + nf(LI.targets.draws) + ' draws, ' + nf(LI.targets.tris) + ' tris, ' + LI.targets.lights + ' lights' + (LI.lights_capped ? ' (capped from ' + LI.lights_requested + ')' : '') + ', ' + nf(LI.targets.particles) + ' particles; shadow maps by tier; extra pixel cost ' + LI.pixel_cost + 'x' + (LI.test_q_override ? '; TEST ?q override ' + LI.test_q_override : ''); }
 function json(partial){
   return JSON.stringify({ tool:'SlimeTrail budget-scene stress test', build:BUILD, partial:!!partial, tester:S.tester, info:S.info, planned_s:S.durS, actual_s:r1(S.actualS != null ? S.actualS : (S.running ? elapsed() : 0)), end_reason:S.reason || (partial ? 'in progress or interrupted' : null),
     battery_api:S.batt.api, onBudgetSample_calls:S.hookCalls || 0,
-    budget:{ quality_state_at_start:S.info.quality_at_start || qSnap(), quality_state_now:qSnap(), switching:SHADOW_SWITCHING,
+    budget:{ quality_state_at_start:S.info.quality_at_start || qSnap(), quality_state_now:qSnap(), load:S.info.load || null, switching:SHADOW_SWITCHING,
       shadow_tiers:SHADOW_TIERS, shadow_tier_switches:FX ? FX.switches : [], shadow_tier_stats:tierStats(),
       definitions:'draws = every draw call in the camera pass (ground 1 + instanced 1 + individual + particles 1). tris_geometry = triangles submitted by non-particle camera-pass draws (ground 2 + instanced + individual). Particle quad triangles (2 per particle) and shadow-pass draws/triangles are counted separately. Shadow casters = the instanced spheres only. All counts are measured by wrapping the GL draw calls each frame.',
       plan:G && G.plan ? { instanced_spheres:G.plan.K, individual_draws:G.plan.I, individual_by_type:{ sphere768:G.plan.counts[0], torus768:G.plan.counts[1], cube12:G.plan.counts[2], cone32:G.plan.counts[3], quad2:G.plan.counts[4] } } : null,
