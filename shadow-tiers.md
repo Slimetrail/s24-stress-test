@@ -25,27 +25,18 @@ Notes:
 2. **Far objects keep real-time shadows until Landscape Tier 1:** the shadow tiers never change range, so no object loses its shadow here. Handoff: Landscape Tier 1 (separate, not triggered by us) is the point where far objects lose the real-time shadow and get baked contact shade. In practice the controller should only move to Landscape Tier 1 after shadow Tier 2 has been tried and held; a project with no far-detail tier must keep Tier 2 as its shadow floor.
 3. **Resolution and range on the drop-first list:** resolution drops (2048 → 1024) and map count drops (2 → 1). Range is the one item deliberately not dropped (see above).
 
-## Switching rules (design; the controller comes later)
+## Switching rules (the controller comes later)
 
 - Drop one tier at a time, fast. Step back up one tier at a time, slowly, after a cool-down.
 - Cross-fade each switch over 0.5 s (`fadeMs: 500`, implemented). During a fade both tiers' maps are rendered and their shadow terms are blended, then the unused map is skipped. Textures are created lazily and kept, so a switch causes no allocation after the first use.
 - Calm mode is on its own switch.
 
-### Proposed numbers (data only; in `QUALITY.switching`, not read by any logic except `fadeMs`)
+### Triggers and cool-downs: owned by Battery and Power Management
 
-| Parameter | Proposed value |
-|---|---|
-| Sample length | 5 s (same as the logger) |
-| Drop trigger (any one) | `fps_avg` below 80% of target (48 fps at 60), immediately; or two samples in a row below 92% (55 fps); or two samples in a row with `fps_1pct_low` below 50% of target (30 fps) |
-| Tiers per drop | 1 |
-| Cool-down between any two switches | 10 s |
-| Cool-down after a drop before any step-up | 60 s |
-| Cool-down between step-ups | 90 s |
-| Step-up trigger | 12 consecutive samples (60 s) with `fps_avg` at least 98% of target and `fps_1pct_low` at least 75% of target |
-| Back-off | if a drop happens within 30 s of a step-up, hold the lower tier 180 s, then 360 s, then 720 s (cap) |
-| Cross-fade | 0.5 s |
-
-Caution: vsync caps FPS at the target, so spare headroom is invisible at the lower tier. A step-up is a timed probe with back-off, not a headroom measurement. Thermal throttling is slow, so the step-up numbers are the least certain and need phone data.
+This file sets no trigger, cool-down or anti-flapping values. They are owned by Battery and Power Management in
+`/workspace/projects/s24-stress-test/quality-stepdown-triggers.md`, which includes the shadow step's cool-down and the
+anti-flapping rule. These shadow tiers (0 to 2) all sit inside that file's shadow-sharpness step.
+`budget-scene.html` reads only `QUALITY.switching.fadeMs` (500 ms, the cross-fade).
 
 ## Measured (headless only, Chrome + SwiftShader software renderer, 1080×2340 buffer, full budget scene, about 102 s per tier)
 
@@ -62,7 +53,7 @@ Also measured: frames matching all budget numbers 25/25, 22/22, 27/27. Cross-fad
 ## Not checked
 
 - Anything on the real S24: frame times, heat, throttling, battery, whether the 0.5 s fade looks smooth, and whether the blob looks natural on real art.
-- Whether the proposed drop and step-up numbers suit the phone (paper numbers).
+- How the tier-to-tier switches inside the shadow step should be timed against Battery and Power Management's triggers (their file, not checked on the phone by me).
 - The automatic controller (not built, by order).
 - Visual quality of the shadows with real project art; the test scene uses primitive shapes.
 - Context-loss recovery with shadow tiers active (the shadow textures are rebuilt through `initResources`, but this was not tested after a loss).

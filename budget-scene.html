@@ -172,7 +172,8 @@
    * SHADOW TIERS (see shadow-tiers.md): set QUALITY.shadowTier to 0, 1 or 2. The renderer
      cross-fades to the new tier over QUALITY.switching.fadeMs (500 ms). QUALITY.shadowMaps and
      QUALITY.shadowSize are OUTPUTS derived from the tier: do not set them. QUALITY.switching holds
-     proposed hysteresis numbers as DATA ONLY: nothing in this page reads them except fadeMs.
+     only fadeMs plus a pointer: triggers and cool-downs live in Battery and Power Management's
+     /workspace/projects/s24-stress-test/quality-stepdown-triggers.md, not in this page.
      ?tier=N picks the starting tier, ?debug=1 shows force buttons in the run overlay.
    ===================================================================================== */
 const BUILD = '2026-12-11 v1.0.0';
@@ -193,13 +194,11 @@ const SHADOW_TIERS = [
   { name:'Soft',    maps:1, res:1024, rangeM:24, pcfTaps:'3x3', pcfSpacingTexels:2, cascades:0, blob:{ strength:0.55, scale:1.9 } }
 ];
 const SHADOW_SLOTS = [ { light:0, res:2048, spacing:1 }, { light:1, res:2048, spacing:1 }, { light:0, res:1024, spacing:2 } ];
-// PROPOSED switching numbers, DATA ONLY (no controller exists). T = target FPS (60 unless the project sets another). Untested on the phone.
+// Switching: only fadeMs is read here. Triggers, cool-downs and anti-flapping are NOT defined in this page; they are owned by
+// Battery and Power Management in /workspace/projects/s24-stress-test/quality-stepdown-triggers.md.
 const SHADOW_SWITCHING = {
   fadeMs:500,
-  target_fps:60,
-  drop:{ immediate_if_fps_avg_below_frac:0.80, or_two_consecutive_samples_if_fps_avg_below_frac:0.92, or_two_consecutive_samples_if_fps_1pct_low_below_frac:0.50, sample_s:5, tiers_per_step:1 },
-  cooldown:{ min_s_between_any_two_switches:10, min_s_after_a_drop_before_step_up:60, min_s_between_step_ups:90, backoff_if_drop_within_s_of_step_up:30, backoff_hold_s_then_doubles_cap:[180,360,720] },
-  step_up:{ fps_avg_at_least_frac:0.98, fps_1pct_low_at_least_frac:0.75, consecutive_samples:12, note:'vsync caps FPS, so headroom is invisible: step-up is a timed probe with back-off, not a headroom measurement' },
+  triggers_owner:'Battery and Power Management: /workspace/projects/s24-stress-test/quality-stepdown-triggers.md',
   calm_mode:'separate switch, not read or written by shadow tiers'
 };
 const QUALITY = { draws:5000, tris:4000000, lights:16, shadowTier:0, shadowMaps:2, shadowSize:2048, particles:200000, switching:SHADOW_SWITCHING };
@@ -982,7 +981,7 @@ function drawChart(A){
 function json(partial){
   return JSON.stringify({ tool:'SlimeTrail budget-scene stress test', build:BUILD, partial:!!partial, tester:S.tester, info:S.info, planned_s:S.durS, actual_s:r1(S.actualS != null ? S.actualS : (S.running ? elapsed() : 0)), end_reason:S.reason || (partial ? 'in progress or interrupted' : null),
     battery_api:S.batt.api, onBudgetSample_calls:S.hookCalls || 0,
-    budget:{ quality_state_at_start:S.info.quality_at_start || qSnap(), quality_state_now:qSnap(), switching_proposed_data_only:SHADOW_SWITCHING,
+    budget:{ quality_state_at_start:S.info.quality_at_start || qSnap(), quality_state_now:qSnap(), switching:SHADOW_SWITCHING,
       shadow_tiers:SHADOW_TIERS, shadow_tier_switches:FX ? FX.switches : [], shadow_tier_stats:tierStats(),
       definitions:'draws = every draw call in the camera pass (ground 1 + instanced 1 + individual + particles 1). tris_geometry = triangles submitted by non-particle camera-pass draws (ground 2 + instanced + individual). Particle quad triangles (2 per particle) and shadow-pass draws/triangles are counted separately. Shadow casters = the instanced spheres only. All counts are measured by wrapping the GL draw calls each frame.',
       plan:G && G.plan ? { instanced_spheres:G.plan.K, individual_draws:G.plan.I, individual_by_type:{ sphere768:G.plan.counts[0], torus768:G.plan.counts[1], cube12:G.plan.counts[2], cone32:G.plan.counts[3], quad2:G.plan.counts[4] } } : null,
