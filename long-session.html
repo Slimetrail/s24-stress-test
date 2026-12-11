@@ -286,7 +286,7 @@ function sizeCanvas(c, scale){
 // resolution log (top of results JSON): one entry per canvas size change, with time
 function resEntry(reason){
   const c = $('gl');
-  return { t: r1(S.running ? elapsed() : 0), at: new Date().toISOString(), reason,
+  return { t: r1(S.running ? elapsed() : 0), t_ms: S.running ? Math.round(performance.now() - S.t0) : null, at: new Date().toISOString(), reason,
     canvas_device_px: { w: c.width, h: c.height }, css_px: { w: innerWidth, h: innerHeight },
     devicePixelRatio: window.devicePixelRatio || 1 };
 }
@@ -313,19 +313,55 @@ function initGL(canvas, steps){
   if (!gl) return null;
   function sh(type, src){ const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
     if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; }
-  const prog = gl.createProgram();
-  gl.attachShader(prog, sh(gl.VERTEX_SHADER, VERT));
-  gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, '#define STEPS ' + steps + '\n' + FRAG));
-  gl.linkProgram(prog);
-  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
-  gl.useProgram(prog);
-  const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
-  const loc = gl.getAttribLocation(prog, 'aPos'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-  const uRes = gl.getUniformLocation(prog, 'uRes'), uTime = gl.getUniformLocation(prog, 'uTime');
-  canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); logEvent('error','WebGL context lost');
-    const r = resEntry('WebGL context lost (no fallback in this path; canvas size unchanged)'); r.applied_scale = S.res.applied_scale; r.dpr_used = S.res.dpr_used; S.res.changes.push(r); });
-  return { mode, draw(t){ gl.viewport(0,0,canvas.width,canvas.height); gl.uniform2f(uRes, canvas.width, canvas.height); gl.uniform1f(uTime, t); gl.drawArrays(gl.TRIANGLES, 0, 3); } };
+  let uRes = null, uTime = null, lost = false, lostAt = 0, lostTimer = 0, gone = false;
+  function build(){ // program, shaders, buffer, uniforms (no textures or framebuffers in this renderer)
+    const prog = gl.createProgram();
+    gl.attachShader(prog, sh(gl.VERTEX_SHADER, VERT));
+    gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, '#define STEPS ' + steps + '\n' + FRAG));
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+    gl.useProgram(prog);
+    const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
+    const loc = gl.getAttribLocation(prog, 'aPos'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+    uRes = gl.getUniformLocation(prog, 'uRes'); uTime = gl.getUniformLocation(prog, 'uTime');
+  }
+  build();
+  function resNote(reason, extra){ const r = resEntry(reason); r.applied_scale = S.res.applied_scale; r.dpr_used = S.res.dpr_used;
+    Object.assign(r, extra || {}); S.res.changes.push(r); return r; }
+  canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); // keep preventDefault so a restore can arrive
+    if (gone) return;
+    lost = true; lostAt = performance.now();
+    const r = resNote('WebGL context lost: GL drawing paused, waiting up to 5 s for restore');
+    logEvent('error', 'WebGL context lost at ' + r.t_ms + ' ms - drawing paused, canvas ' + canvas.width + 'x' + canvas.height);
+    clearTimeout(lostTimer);
+    lostTimer = setTimeout(() => {
+      if (!lost || gone || !S.running) return;
+      gone = true;
+      const c2 = fallback2D('no context restore within 5 s', S.glScale);
+      S.mode = S.mode + ' then 2D canvas fallback';
+      logEvent('error', 'No WebGL context restore within 5 s - switched to 0.6 2D fallback at ' + S.res.changes[S.res.changes.length-1].t_ms + ' ms, canvas ' + c2.width + 'x' + c2.height);
+    }, 5000);
+  });
+  canvas.addEventListener('webglcontextrestored', () => {
+    const down = Math.round(performance.now() - lostAt);
+    if (gone) { const r = resNote('late WebGL context restore ignored (2D fallback already active)', { down_ms: down });
+      logEvent('error', 'Late WebGL context restore at ' + r.t_ms + ' ms ignored - 2D fallback already active'); return; }
+    clearTimeout(lostTimer);
+    try { build(); } catch (err) { logEvent('error', 'WebGL rebuild after restore failed: ' + err.message); return; }
+    lost = false;
+    const r = resNote('WebGL context restored: program rebuilt, drawing resumed at same level and size', { down_ms: down });
+    logEvent('error', 'WebGL context restored at ' + r.t_ms + ' ms after ' + down + ' ms down - drawing resumed');
+  });
+  return { mode, draw(t){ if (lost || gone) return; gl.viewport(0,0,canvas.width,canvas.height); gl.uniform2f(uRes, canvas.width, canvas.height); gl.uniform1f(uTime, t); gl.drawArrays(gl.TRIANGLES, 0, 3); S.glDraws++; } };
+}
+// existing 0.6 2D fallback path (used at start when WebGL fails, and after a context loss with no restore within 5 s)
+function fallback2D(reason, scale){
+  const canvas = $('gl');
+  const c2 = canvas.cloneNode(); canvas.replaceWith(c2); const fs = Math.min(scale, 0.6);
+  noteRes('0.6 fallback to 2D canvas: ' + reason, fs, sizeCanvas(c2, fs));
+  renderer = init2D(c2, S.steps);
+  return c2;
 }
 function init2D(canvas, steps){
   const ctx = canvas.getContext('2d');
@@ -357,11 +393,10 @@ async function start(){
   const scale = S.fullRes ? 1.0 : cfg.scale;
   S.res = { full_resolution: S.fullRes, canvas_device_px: null, css_px: null, devicePixelRatio: null, dpr_used: null, applied_scale: null, changes: [] };
   noteRes('initial size', scale, sizeCanvas(canvas, scale));
+  S.glScale = scale; S.steps = cfg.steps; S.glDraws = 0;
   try { renderer = initGL(canvas, cfg.steps); } catch (err) { renderer = null; S.info.glError = err.message; }
   if (!renderer) {
-    const c2 = canvas.cloneNode(); canvas.replaceWith(c2); const fs = Math.min(scale, 0.6);
-    noteRes('0.6 fallback to 2D canvas: ' + (force2d ? 'force2d test param' : S.info.glError ? 'WebGL failed: ' + S.info.glError : 'WebGL not available'), fs, sizeCanvas(c2, fs));
-    renderer = init2D(c2, cfg.steps);
+    fallback2D(force2d ? 'force2d test param' : S.info.glError ? 'WebGL failed: ' + S.info.glError : 'WebGL not available', scale);
   }
   S.mode = renderer.mode;
   const nW = cfg.workers || Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 2));
