@@ -1,0 +1,895 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Budget Scene Stress Test (half budget, 20 min)</title>
+<style>
+  :root { --bg:#0b1118; --panel:#14202c; --ink:#e6eef5; --dim:#9fb2c3; --acc:#4fc3a1; --warn:#ffb347; --bad:#ff5d5d; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--ink);
+    font:17px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  .screen { display:none; min-height:100%; padding:20px 16px 70px; max-width:640px; margin:0 auto; }
+  .screen.on { display:block; }
+  h1 { font-size:1.45rem; margin:6px 0 10px; }
+  h2 { font-size:1.15rem; margin:22px 0 8px; }
+  p.note { color:var(--dim); margin:6px 0 14px; }
+  .group { background:var(--panel); border-radius:14px; padding:14px; margin:12px 0; }
+  .group label.t { display:block; font-weight:600; margin-bottom:8px; }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; }
+  .chip { min-width:64px; min-height:52px; padding:10px 14px; border-radius:12px; border:2px solid #2b3d4f;
+    background:#0f1922; color:var(--ink); font-size:1rem; }
+  .chip.sel { border-color:var(--acc); background:#16342c; }
+  input[type=number] { min-height:52px; width:120px; font-size:1.05rem; padding:8px 10px; border-radius:12px;
+    border:2px solid #2b3d4f; background:#0f1922; color:var(--ink); }
+  button.big { width:100%; min-height:72px; font-size:1.35rem; font-weight:700; border:0; border-radius:16px;
+    background:var(--acc); color:#06231b; margin-top:16px; }
+  button.mid { min-height:56px; padding:10px 16px; font-size:1.05rem; border-radius:12px; border:0;
+    background:#26394b; color:var(--ink); margin:6px 6px 6px 0; }
+  footer { position:fixed; left:0; right:0; bottom:0; text-align:center; font-size:.8rem; color:var(--dim);
+    padding:8px; background:rgba(11,17,24,.85); z-index:20; }
+  #run { padding:0; max-width:none; }
+  #gl { position:fixed; inset:0; width:100vw; height:100vh; display:block; background:#000; }
+  #overlay { position:fixed; left:8px; right:8px; top:max(8px, env(safe-area-inset-top)); z-index:10;
+    background:rgba(8,14,20,.78); border-radius:14px; padding:10px 12px; }
+  #overlay .row { display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+  #overlay .k { color:var(--dim); font-size:.8rem; display:block; }
+  #overlay .v { font-size:1.25rem; font-weight:700; font-variant-numeric:tabular-nums; }
+  #fpsGraph { width:100%; height:64px; display:block; margin-top:8px; background:rgba(0,0,0,.35); border-radius:8px; }
+  #stopBtn { position:fixed; left:16px; right:16px; bottom:48px; z-index:10; min-height:64px; font-size:1.2rem;
+    font-weight:700; border:0; border-radius:16px; background:var(--bad); color:#fff; }
+  #lowWarn { display:none; position:fixed; left:16px; right:16px; top:45%; z-index:15; text-align:center;
+    background:rgba(120,10,10,.92); color:#fff; font-weight:700; font-size:1.2rem; padding:16px; border-radius:14px; }
+  #info { font-size:.8rem; color:var(--dim); margin-top:6px; }
+  table.sum { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  table.sum td { padding:7px 4px; border-bottom:1px solid #22313f; vertical-align:top; }
+  table.sum td:first-child { color:var(--dim); width:46%; }
+  #chart { width:100%; height:260px; display:block; background:#0f1922; border-radius:12px; }
+  .flag { color:var(--warn); }
+  .ev { font-size:.9rem; margin:4px 0; }
+  body.sum footer { position:static; }
+  textarea { width:100%; min-height:150px; background:#0f1922; color:var(--ink); border:1px solid #2b3d4f;
+    border-radius:10px; font:13px/1.4 ui-monospace,monospace; padding:8px; }
+
+  #gl { object-fit:contain; }
+  #counts { font:12px/1.35 ui-monospace,monospace; color:#cfe3f3; margin-top:6px; white-space:pre; overflow:hidden; }
+  #counts .bad { color:#ff8f8f; font-weight:700; }
+  #counts .ok { color:#7ee0bf; }
+  .chip.sel.warnsel { border-color:var(--warn); }
+  input[type=text] { min-height:52px; width:100%; font-size:1.05rem; padding:8px 10px; border-radius:12px;
+    border:2px solid #2b3d4f; background:#0f1922; color:var(--ink); margin-top:8px; }
+  #recover { display:none; }
+  #errBox { display:none; background:#4a1020; border:1px solid #c2304f; border-radius:10px; padding:10px; margin:10px 0; font-size:.85rem; white-space:pre-wrap; }
+  #needInfo { color:var(--warn); min-height:1.4em; margin-top:8px; }
+</style>
+</head>
+<body>
+
+<section id="start" class="screen on">
+  <h1>Budget Scene Stress Test</h1>
+  <p class="note">One combined scene, all at once, for <b id="durTxt">20:00</b>: <b>5,000</b> draw calls, <b>4,000,000</b> triangles, <b>16</b> lights, <b>two 2048×2048</b> shadow maps and <b>200,000</b> particles, at a full <b>1080×2340</b> drawing buffer. No automatic quality step-down. Logs every 5 s. Nothing leaves the phone.</p>
+
+  <div id="errBox"></div>
+  <div class="group" id="recover">
+    <div id="recoverTxt"></div>
+    <button class="mid" id="recoverBtn">Download saved partial results</button>
+  </div>
+
+  <div class="group">
+    <label class="t">Location of the phone</label>
+    <div class="chips" id="locChips">
+      <button class="chip" data-v="indoors">Indoors</button><button class="chip" data-v="outdoors">Outdoors</button>
+      <button class="chip" data-v="in a car">In a car</button><button class="chip" data-v="other">Other</button>
+    </div>
+    <input type="text" id="locDetail" placeholder="Details (room, sun or shade, case on or off, room temperature)" autocomplete="off">
+  </div>
+
+  <div class="group">
+    <label class="t">Background apps</label>
+    <div class="chips" id="appChips">
+      <button class="chip" data-v="none">None open</button><button class="chip" data-v="some">Some open</button>
+    </div>
+    <input type="text" id="appDetail" placeholder="Which apps are running or in recents?" autocomplete="off">
+  </div>
+
+  <div class="group">
+    <label class="t">Is the phone charging?</label>
+    <div class="chips" id="chgChips">
+      <button class="chip" data-v="yes">Charging</button><button class="chip" data-v="no">Not charging</button>
+    </div>
+    <div id="chgNote" class="note" style="font-size:.85rem;margin:8px 0 0">Checking the Battery API…</div>
+  </div>
+
+  <div class="group" id="envInfo" style="font-size:.9rem;color:var(--dim)">Checking device features…</div>
+  <div id="needInfo"></div>
+  <button class="big" id="startBtn">Start</button>
+  <button class="mid" id="updateBtn" title="Reloads this page from the network to pick up the newest version">Update: reload latest version</button>
+  <span style="color:var(--dim);font-size:.8rem">build 2026-12-11 v1.0.0</span>
+</section>
+
+<section id="run" class="screen">
+  <canvas id="gl"></canvas>
+  <div id="overlay">
+    <div class="row">
+      <div><span class="k">Elapsed</span><span class="v" id="oElapsed">0:00</span></div>
+      <div><span class="k">Remaining</span><span class="v" id="oRemain">0:00</span></div>
+      <div><span class="k">FPS</span><span class="v" id="oFps">–</span></div>
+      <div><span class="k">Battery</span><span class="v" id="oBatt">–</span></div>
+    </div>
+    <canvas id="fpsGraph"></canvas>
+    <div id="info"></div>
+    <div id="counts"></div>
+  </div>
+  <div id="lowWarn">Battery at 10% or below. Test keeps running; stop early if needed.</div>
+  <button id="stopBtn">Stop early</button>
+</section>
+
+<section id="summary" class="screen">
+  <h1>Run summary</h1>
+  <table class="sum" id="sumTable"></table>
+  <h2>FPS and battery over time</h2>
+  <canvas id="chart"></canvas>
+  <p class="note" style="font-size:.85rem">Green = 5 s average FPS (left axis). Orange = battery % (right axis). Red dashed line = throttling onset (if found).</p>
+  <h2>Flagged events</h2>
+  <div id="flagList"></div>
+  <h2>Export</h2>
+  <button class="mid" id="jsonBtn">Download JSON</button>
+  <button class="mid" id="copyJsonBtn">Copy JSON</button>
+  <button class="mid" id="copyBtn">Copy text summary</button>
+  <span id="copyMsg" style="color:var(--acc)"></span>
+  <textarea id="sumText" readonly></textarea>
+  <button class="mid" id="againBtn">Back to start</button>
+</section>
+
+<footer>Designed and created by SlimeTrail Productions</footer>
+
+<script>
+(function(){
+'use strict';
+/* =====================================================================================
+   BUDGET SCENE TEST: one combined scene at "half budget", 20 minutes, no quality step-down.
+
+   QUALITY-STATE HOOK (for a future automatic step-down; nothing uses it today)
+   ---------------------------------------------------------------------------
+   * QUALITY below is the single object the renderer reads EVERY frame (syncQuality()).
+     Change any field and the next frame rebuilds exactly what changed (draw plan, light
+     program, shadow maps, particle buffer) and logs a 'quality' event in the export.
+   * onBudgetSample(sample) is called once per 5 s sample, right after the sample is logged.
+     It currently does NOTHING. A future step-down would inspect `sample` (fps_avg,
+     fps_1pct_low, battery_pct, counts) and mutate QUALITY from there.
+   * Counts shown on screen and exported are MEASURED by wrapping the GL draw calls, never
+     read back from QUALITY, so a step-down would show up in the numbers automatically.
+   ===================================================================================== */
+const BUILD = '2026-12-11 v1.0.0';
+const qs = new URLSearchParams(location.search);
+const SAMPLE_S = 5;                    // log interval, same as long-session.html
+const PLANNED_MIN = 20;                // the 20-minute timer
+const TARGET_W = 1080, TARGET_H = 2340; // required drawing-buffer size (portrait)
+const QUICK = qs.get('quick') === '1'; // test only: 20 s run
+const forceBuf = qs.get('buf');        // test only: "WxH" override of the drawing buffer
+const fakeBatt = qs.get('fakebattery'); // test only, same as long-session.html: "start,end" percent
+
+const QUALITY = { draws:5000, tris:4000000, lights:16, shadowMaps:2, shadowSize:2048, particles:200000 };
+function onBudgetSample(sample){ /* intentionally empty: hook for a future quality step-down. */ }
+
+let chosenMin = PLANNED_MIN;
+if (qs.get('minutes')) { const m = parseFloat(qs.get('minutes')); if (m > 0) chosenMin = m; }
+if (QUICK) chosenMin = 20 / 60;
+
+const $ = id => document.getElementById(id);
+function fmt(s){ s = Math.max(0, Math.round(s)); const h = Math.floor(s/3600), m = Math.floor(s%3600/60), x = s%60;
+  return (h ? h + ':' + String(m).padStart(2,'0') : m) + ':' + String(x).padStart(2,'0'); }
+function r1(x){ return x == null || !isFinite(x) ? null : Math.round(x*10)/10; }
+function nf(n){ return n == null ? '–' : Number(n).toLocaleString('en-US'); }
+function showErr(m){ const e = $('errBox'); e.style.display = 'block'; e.textContent = (e.textContent ? e.textContent + '\n' : '') + m; }
+window.addEventListener('error', e => { try { S.events.push({ t:r1(S.running ? elapsed() : 0), type:'error', msg:'JS error: ' + e.message }); } catch(_){} showErr('JS error: ' + e.message); });
+window.addEventListener('unhandledrejection', e => showErr('Unhandled promise rejection: ' + (e.reason && e.reason.message || e.reason)));
+
+// ---------- state (same shape as long-session.html) ----------
+const S = { running:false, done:false, mode:'', t0:0, durS:0, samples:[], events:[], flags:[], frameDeltas:[], lastFrame:0,
+  wakeLock:null, battery:null, hiddenInWindow:false, lastSampleT:0, raf:0, tick:0, batt:{level:null, charging:null, api:'pending'},
+  liveFps:[], summary:null, flagged20:false, flagged10:false, info:{}, tester:{}, quality:QUALITY, ctxLost:false };
+window.__stress = S; // test hook (same name as long-session.html)
+function elapsed(){ return (performance.now() - S.t0) / 1000; }
+function logEvent(type, msg){ const e = { t: r1(S.running ? elapsed() : 0), type, msg }; S.events.push(e); return e; }
+
+// ---------- start screen: tester questions ----------
+const ans = { loc:null, apps:null, chg:null };
+function selChips(box, v){ [...box.children].forEach(c => c.classList.toggle('sel', c.dataset.v == v)); }
+$('locChips').addEventListener('click', e => { if (!e.target.dataset.v) return; ans.loc = e.target.dataset.v; selChips($('locChips'), ans.loc); });
+$('appChips').addEventListener('click', e => { if (!e.target.dataset.v) return; ans.apps = e.target.dataset.v; selChips($('appChips'), ans.apps); });
+$('chgChips').addEventListener('click', e => { if (!e.target.dataset.v) return; ans.chg = e.target.dataset.v; ans.chgEdited = true; selChips($('chgChips'), ans.chg); });
+$('durTxt').textContent = fmt(chosenMin * 60) + (chosenMin !== PLANNED_MIN ? ' (test override)' : '');
+$('updateBtn').addEventListener('click', () => { location.reload(); });
+
+// ---------- battery (copied from long-session.html) ----------
+async function initBattery(){
+  if (fakeBatt) {
+    const [a,b] = fakeBatt.split(',').map(Number);
+    S.batt = { level:a/100, charging:false, api:'simulated (test only)' }; S.fake = { a:a/100, b:b/100 };
+    logEvent('battery', 'SIMULATED battery values (test hook ?fakebattery) - not real data'); return;
+  }
+  if (!('getBattery' in navigator)) { S.batt.api = 'Battery API not available'; logEvent('battery','Battery API not available'); return; }
+  try {
+    const b = await navigator.getBattery();
+    S.battery = b; S.batt = { level:b.level, charging:b.charging, api:'available' };
+    b.addEventListener('levelchange', () => { S.batt.level = b.level; checkBattFlags(); });
+    b.addEventListener('chargingchange', () => {
+      S.batt.charging = b.charging;
+      logEvent('charging', 'Charging state changed to ' + (b.charging ? 'CHARGING' : 'not charging') + ' - battery reading is spoiled from here');
+    });
+  } catch (err) { S.batt.api = 'Battery API not available'; logEvent('battery','Battery API not available (' + err.message + ')'); }
+}
+function updateFakeBatt(){
+  if (!S.fake) return;
+  const p = Math.min(1, elapsed() / S.durS);
+  S.batt.level = Math.round((S.fake.a + (S.fake.b - S.fake.a) * p) * 100) / 100; checkBattFlags();
+}
+function checkBattFlags(){
+  const L = S.batt.level; if (L == null || !S.running) return;
+  if (!S.batt.charging) {
+    if (!S.flagged20 && L < 0.20) { S.flagged20 = true; S.flags.push(logEvent('flag', 'Battery under 20% (not charging) at ' + fmt(elapsed()) + ' elapsed')); }
+    if (!S.flagged10 && L <= 0.10) { S.flagged10 = true; S.flags.push(logEvent('flag', 'Battery at 10% or below (not charging) at ' + fmt(elapsed()) + ' elapsed')); $('lowWarn').style.display = 'block'; }
+  }
+}
+// prefill the charging chip from the Battery API on page load (still editable)
+(async function prefill(){
+  if (fakeBatt) { $('chgNote').textContent = 'Test hook: simulated battery.'; return; }
+  if (!('getBattery' in navigator)) { $('chgNote').textContent = 'Battery API not available here: please pick one.'; ans.chgSource = 'Battery API not available'; return; }
+  try {
+    const b = await navigator.getBattery();
+    ans.chgApi = b.charging; ans.chgSource = 'prefilled from Battery API';
+    if (!ans.chgEdited) { ans.chg = b.charging ? 'yes' : 'no'; selChips($('chgChips'), ans.chg); }
+    $('chgNote').textContent = 'Pre-filled from the Battery API (' + (b.charging ? 'charging' : 'not charging') + ', ' + Math.round(b.level * 100) + '%). Change it if wrong.';
+  } catch (err) { $('chgNote').textContent = 'Battery API failed (' + err.message + '): please pick one.'; ans.chgSource = 'Battery API failed'; }
+})();
+
+// ---------- wake lock (copied from long-session.html) ----------
+async function requestWake(){
+  if (!('wakeLock' in navigator)) { if (!S.info.wakeNoted) { S.info.wakeNoted = 1; logEvent('wakelock','Screen Wake Lock not supported - keep the screen on manually'); } return; }
+  try {
+    S.wakeLock = await navigator.wakeLock.request('screen');
+    logEvent('wakelock','Screen Wake Lock acquired');
+    S.wakeLock.addEventListener('release', () => { if (S.running) logEvent('wakelock','Screen Wake Lock released'); });
+  } catch (err) { logEvent('wakelock','Screen Wake Lock request failed: ' + err.message); }
+}
+document.addEventListener('visibilitychange', () => {
+  if (!S.running) return;
+  if (document.hidden) { S.hiddenInWindow = true; S.lastFrame = 0; logEvent('visibility','Page hidden - rendering paused by browser'); }
+  else { logEvent('visibility','Page visible again'); S.lastFrame = 0; requestWake(); }
+});
+
+// ---------- math / meshes (same helpers as render-load.html) ----------
+const FOVY = 55*Math.PI/180, NEAR = 0.3, FAR = 300, GROUND_Y = -4, PITCH = 0.2;
+const FOG = [0.46,0.58,0.72], SUN = norm3([0.45,0.8,0.35]);
+function norm3(v){ const l = Math.hypot(v[0],v[1],v[2]) || 1; return [v[0]/l,v[1]/l,v[2]/l]; }
+function cross3(a,b){ return [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]; }
+function perspective(f,a,n,fa){ const t = 1/Math.tan(f/2), m = new Float32Array(16); m[0]=t/a; m[5]=t; m[10]=(fa+n)/(n-fa); m[11]=-1; m[14]=2*fa*n/(n-fa); return m; }
+function ortho(l,r,b,t,n,f){ const m = new Float32Array(16); m[0]=2/(r-l); m[5]=2/(t-b); m[10]=-2/(f-n); m[12]=-(r+l)/(r-l); m[13]=-(t+b)/(t-b); m[14]=-(f+n)/(f-n); m[15]=1; return m; }
+function lookAt(e,c,u){ const z = norm3([e[0]-c[0],e[1]-c[1],e[2]-c[2]]), x = norm3(cross3(u,z)), y = cross3(z,x), m = new Float32Array(16);
+  m[0]=x[0]; m[1]=y[0]; m[2]=z[0]; m[4]=x[1]; m[5]=y[1]; m[6]=z[1]; m[8]=x[2]; m[9]=y[2]; m[10]=z[2];
+  m[12]=-(x[0]*e[0]+x[1]*e[1]+x[2]*e[2]); m[13]=-(y[0]*e[0]+y[1]*e[1]+y[2]*e[2]); m[14]=-(z[0]*e[0]+z[1]*e[1]+z[2]*e[2]); m[15]=1; return m; }
+function mul(a,b){ const o = new Float32Array(16); for (let c=0;c<4;c++) for (let r=0;r<4;r++){ let s=0; for (let k=0;k<4;k++) s += a[k*4+r]*b[c*4+k]; o[c*4+r]=s; } return o; }
+function mulberry32(a){ return function(){ a|=0; a=a+0x6D2B79F5|0; let t=Math.imul(a^a>>>15,1|a); t=t+Math.imul(t^t>>>7,61|t)^t; return ((t^t>>>14)>>>0)/4294967296; }; }
+function hsv(h,s,v){ const i = Math.floor(h*6), f = h*6-i, p = v*(1-s), q = v*(1-f*s), t = v*(1-(1-f)*s);
+  switch (i%6){ case 0:return[v,t,p]; case 1:return[q,v,p]; case 2:return[p,v,t]; case 3:return[p,q,v]; case 4:return[t,p,v]; default:return[v,p,q]; } }
+
+// ---------- GL: context, call counters, shaders ----------
+const cv = $('gl');
+let gl = null, W = 0, H = 0, cssW = 0, cssH = 0, G = {}, progCache = {}, camProj = null, camVP = new Float32Array(16), LIGHTS = null;
+
+// Per-frame counters. They wrap the real GL calls, so what is counted is what the page actually submitted.
+const C = {
+  f:null, last:null, win:null, inShadow:false, kind:null, vp:[0,0], passDrawn:false, alloc:[], totalFrames:0, matchFrames:0, firstMismatch:null,
+  blank(){ return { draws_main:0, draws_shadow:0, tris_geometry:0, tris_particle_quads:0, tris_shadow:0, lights_active:0, light_uniform_vecs:0, shadow_passes:0, shadow_pass_sizes:[], particles_live:0, instanced_draws_main:0 }; },
+  begin(){ this.f = this.blank(); this.inShadow = false; this.passDrawn = false; },
+  end(){
+    const f = this.f; f.shadow_pass_sizes = f.shadow_pass_sizes.slice(); this.last = f; this.totalFrames++;
+    const Qa = G.appliedQ || QUALITY; // compare against the state this frame was actually drawn with
+    const exp = { draws_main:Qa.draws, tris_geometry:Qa.tris, lights_active:Qa.lights, shadow_passes:Qa.shadowMaps, particles_live:Qa.particles };
+    let ok = true; for (const k in exp) if (f[k] !== exp[k]) ok = false;
+    const szOk = f.shadow_pass_sizes.length === Qa.shadowMaps && f.shadow_pass_sizes.every(s => s === Qa.shadowSize + 'x' + Qa.shadowSize);
+    if (ok && szOk) this.matchFrames++; else if (!this.firstMismatch) this.firstMismatch = { frame:this.totalFrames, counted:f, expectedFromQuality:Object.assign({ shadow_size:Qa.shadowSize }, exp) };
+    if (!this.win) this.win = { n:0, min:{}, max:{}, sizes:new Set() };
+    const w = this.win; w.n++;
+    for (const k of Object.keys(f)) { if (typeof f[k] !== 'number') continue; w.min[k] = w.min[k] === undefined ? f[k] : Math.min(w.min[k], f[k]); w.max[k] = w.max[k] === undefined ? f[k] : Math.max(w.max[k], f[k]); }
+    w.sizes.add(f.shadow_pass_sizes.join(','));
+  }
+};
+function tally(mode, count, inst, instanced){
+  const f = C.f; if (!f) return;
+  const tris = (mode === 4 ? count/3 : mode === 5 ? Math.max(0,count-2) : 0) * inst; // 4=TRIANGLES 5=TRIANGLE_STRIP
+  if (C.inShadow) {
+    f.draws_shadow++; f.tris_shadow += tris;
+    if (!C.passDrawn) { C.passDrawn = true; f.shadow_passes++; f.shadow_pass_sizes.push(C.vp[0] + 'x' + C.vp[1]); }
+  } else {
+    f.draws_main++; if (instanced) f.instanced_draws_main++;
+    if (C.kind === 'particles') { f.tris_particle_quads += tris; f.particles_live += inst; } else f.tris_geometry += tris;
+  }
+}
+function instrument(g){
+  const o = {}; ['drawElements','drawArrays','drawElementsInstanced','drawArraysInstanced','useProgram','bindFramebuffer','viewport','getUniformLocation','uniform1i','uniform4fv','texImage2D']
+    .forEach(n => { o[n] = g[n].bind(g); });
+  g.drawElements = (m,c,t,off) => { tally(m,c,1,false); o.drawElements(m,c,t,off); };
+  g.drawArrays = (m,s,c) => { tally(m,c,1,false); o.drawArrays(m,s,c); };
+  g.drawElementsInstanced = (m,c,t,off,n) => { tally(m,c,n,true); o.drawElementsInstanced(m,c,t,off,n); };
+  g.drawArraysInstanced = (m,s,c,n) => { tally(m,c,n,true); o.drawArraysInstanced(m,s,c,n); };
+  g.useProgram = p => { C.kind = p ? p.kind : null; o.useProgram(p); };
+  g.bindFramebuffer = (t,f) => { C.inShadow = !!f; C.passDrawn = false; o.bindFramebuffer(t,f); };
+  g.viewport = (x,y,w,h) => { C.vp = [w,h]; o.viewport(x,y,w,h); };
+  g.getUniformLocation = (p,n) => { const l = o.getUniformLocation(p,n); if (l) l._n = n; return l; };
+  g.uniform1i = (l,v) => { if (l && l._n === 'uNumLights' && !C.inShadow && C.f) C.f.lights_active = Math.max(C.f.lights_active, v); o.uniform1i(l,v); };
+  g.uniform4fv = (l,v) => { if (l && l._n === 'uLP' && !C.inShadow && C.f) C.f.light_uniform_vecs = Math.max(C.f.light_uniform_vecs, v.length/4); o.uniform4fv(l,v); };
+  g.texImage2D = function(){ const a = arguments; if (a.length >= 9 && a[2] === g.DEPTH_COMPONENT24) C.alloc.push({ w:a[3], h:a[4], format:'DEPTH_COMPONENT24' }); return o.texImage2D.apply(g, a); };
+}
+
+const PRE_VS = '#version 300 es\nprecision highp float;\nprecision highp int;\n#define attribute in\n#define varying out\n';
+const PRE_FS = '#version 300 es\nprecision highp float;\nprecision highp int;\n#define varying in\n#define texture2D texture\nout vec4 fragColor;\n#define gl_FragColor fragColor\n';
+function compile(type, src){ const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { const l = gl.getShaderInfoLog(s); gl.deleteShader(s); throw new Error('Shader compile failed: ' + l); } return s; }
+function link(kind, vsBody, fsBody, defs){
+  let d = ''; for (const k in defs) d += '#define ' + k + ' ' + defs[k] + '\n';
+  const vs = compile(gl.VERTEX_SHADER, PRE_VS + d + vsBody), fs = compile(gl.FRAGMENT_SHADER, PRE_FS + d + fsBody);
+  const p = gl.createProgram(); gl.attachShader(p,vs); gl.attachShader(p,fs);
+  gl.bindAttribLocation(p,0,'aPos'); gl.bindAttribLocation(p,0,'aCorner'); gl.bindAttribLocation(p,1,'aNrm'); gl.bindAttribLocation(p,2,'aInst'); gl.bindAttribLocation(p,2,'aSeed'); gl.bindAttribLocation(p,3,'aCol');
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('Program link failed: ' + gl.getProgramInfoLog(p));
+  gl.deleteShader(vs); gl.deleteShader(fs); p.loc = {}; p.kind = kind; return p;
+}
+function U(p,n){ let l = p.loc[n]; if (l === undefined) { l = gl.getUniformLocation(p,n); p.loc[n] = l; } return l; }
+const VS_SCENE = `
+attribute vec3 aPos; attribute vec3 aNrm;
+#ifdef INSTANCED
+attribute vec4 aInst; attribute vec4 aCol; uniform float uTime;
+#else
+uniform mat4 uModel; uniform vec4 uColor;
+#endif
+uniform mat4 uVP;
+varying vec3 vN; varying vec3 vW; varying vec3 vCol;
+void main(){
+#ifdef INSTANCED
+  float a=aCol.w*6.2831853+uTime*0.35; float c=cos(a); float s=sin(a);
+  vec3 p=vec3(c*aPos.x+s*aPos.z,aPos.y,-s*aPos.x+c*aPos.z);
+  vec3 n=vec3(c*aNrm.x+s*aNrm.z,aNrm.y,-s*aNrm.x+c*aNrm.z);
+  vec3 w=p*aInst.w+aInst.xyz; vCol=aCol.rgb;
+#else
+  vec3 w=(uModel*vec4(aPos,1.0)).xyz; vec3 n=(uModel*vec4(aNrm,0.0)).xyz; vCol=uColor.rgb;
+#endif
+  vN=n; vW=w; gl_Position=uVP*vec4(w,1.0);
+}`;
+function fsScene(nsh){
+  const s = [ 'varying vec3 vN; varying vec3 vW; varying vec3 vCol;',
+    'uniform vec3 uCam; uniform vec3 uSunDir; uniform vec3 uFog;',
+    'uniform int uNumLights; uniform vec4 uLP[MAXL]; uniform vec4 uLC[MAXL];' ];
+  if (nsh > 0) {
+    s.push('uniform mat4 uSVP[' + nsh + ']; uniform vec3 uSDir[' + nsh + ']; uniform float uSTexel;');
+    for (let i = 0; i < nsh; i++) s.push('uniform sampler2D uSh' + i + ';');
+    s.push('float shadowAt(sampler2D t, mat4 m){',
+      '  vec4 sp=m*vec4(vW,1.0); vec3 pc=sp.xyz/sp.w*0.5+0.5;',
+      '  if(pc.x<0.0||pc.x>1.0||pc.y<0.0||pc.y>1.0||pc.z>1.0) return 1.0;',
+      '  float lit=0.0;',
+      '  for(int x=-1;x<=1;x++){ for(int y=-1;y<=1;y++){',
+      '    float d=texture2D(t,pc.xy+vec2(float(x),float(y))*uSTexel).r;',
+      '    lit+=(pc.z-0.0012<=d)?1.0:0.0; } }',
+      '  return lit/9.0; }');
+  }
+  s.push('void main(){',
+    '  vec3 N=normalize(vN); vec3 V=normalize(uCam-vW); vec3 alb=vCol; float rimK=0.5;',
+    '#ifdef GROUND',
+    '  vec2 g=vW.xz*0.22; float chk=mod(floor(g.x)+floor(g.y),2.0);',
+    '  vec2 f=abs(fract(g)-0.5); float edge=smoothstep(0.46,0.5,max(f.x,f.y));',
+    '  alb=mix(vec3(0.16,0.20,0.13),vec3(0.23,0.28,0.18),chk)*(1.0-0.35*edge); rimK=0.0;',
+    '#endif',
+    '  vec3 col=alb*mix(vec3(0.07,0.06,0.05),vec3(0.14,0.20,0.32),N.y*0.5+0.5);');
+  if (nsh === 0) s.push('  { float nl=max(dot(N,uSunDir),0.0); vec3 H=normalize(uSunDir+V);',
+    '    col+=alb*vec3(1.0,0.92,0.78)*nl*0.95+vec3(1.0,0.95,0.85)*pow(max(dot(N,H),0.0),48.0)*nl*0.35; }');
+  else for (let j = 0; j < nsh; j++) s.push('  { float sh=shadowAt(uSh'+j+',uSVP['+j+']); vec3 Ld=uSDir['+j+']; float nl=max(dot(N,Ld),0.0); vec3 H=normalize(Ld+V);',
+    '    col+=(alb*vec3(1.0,0.92,0.78)*nl*0.95+vec3(1.0,0.95,0.85)*pow(max(dot(N,H),0.0),48.0)*nl*0.35)*sh*SHW; }');
+  s.push('  for(int i=0;i<MAXL;i++){ if(i>=uNumLights) break;',
+    '    vec3 Lv=uLP[i].xyz-vW; float d2=dot(Lv,Lv); vec3 L=Lv*inversesqrt(d2+0.0001);',
+    '    float r=uLP[i].w; float at=clamp(1.0-d2/(r*r),0.0,1.0); at*=at;',
+    '    float nl=max(dot(N,L),0.0); vec3 H=normalize(L+V);',
+    '    col+=uLC[i].rgb*(alb*nl+vec3(pow(max(dot(N,H),0.0),40.0))*0.4)*at; }',
+    '  col+=pow(1.0-max(dot(N,V),0.0),3.0)*vec3(0.10,0.14,0.20)*rimK;',
+    '  float fg=1.0-exp(-length(uCam-vW)*0.0085); col=mix(col,uFog,fg);',
+    '  col=1.0-exp(-col*1.0); col=pow(col,vec3(0.4545));',
+    '  gl_FragColor=vec4(col,1.0);', '}');
+  return s.join('\n');
+}
+const VS_PART = `
+attribute vec2 aCorner; attribute vec4 aSeed; uniform mat4 uProj; uniform float uTime; uniform vec2 uHalf; uniform vec2 uSize;
+varying vec2 vUV; varying vec3 vCol;
+void main(){
+  float d=4.0+aSeed.z*30.0; float ph=aSeed.w*6.2831853;
+  vec3 p=vec3((aSeed.x*2.0-1.0)*d*uHalf.x*1.15,(aSeed.y*2.0-1.0)*d*uHalf.y*1.15,-d);
+  p.xy+=vec2(sin(uTime*0.6+ph),cos(uTime*0.45+ph*1.7))*0.5;
+  vec4 c=uProj*vec4(p,1.0); float f=clamp(12.0/d,0.4,2.5);
+  c.xy+=aCorner*uSize*f*c.w; vUV=aCorner;
+  vCol=0.5+0.5*cos(6.2831853*(aSeed.w+vec3(0.0,0.33,0.67)));
+  gl_Position=c; }`;
+const FS_PART = `varying vec2 vUV; varying vec3 vCol; uniform float uInt;
+void main(){ float a=max(1.0-dot(vUV,vUV),0.0); a*=a; gl_FragColor=vec4(vCol*a*uInt,1.0); }`;
+function getProg(o){
+  const key = [o.kind, o.inst?1:0, o.ground?1:0, o.maxL||0, o.nsh||0].join('_');
+  let p = progCache[key]; if (p) return p;
+  if (o.kind === 'scene') { const d = { MAXL:Math.max(1,o.maxL) }; if (o.inst) d.INSTANCED = 1; if (o.ground) d.GROUND = 1; if (o.nsh) d.SHW = (1.25/Math.sqrt(o.nsh)).toFixed(3);
+    p = link('scene', VS_SCENE, fsScene(o.nsh||0), d); p.inst = !!o.inst; p.depthOnly = false; }
+  else if (o.kind === 'depth') { p = link('depth', VS_SCENE, 'void main(){}', { INSTANCED:1 }); p.inst = true; p.depthOnly = true; }
+  else { p = link('particles', VS_PART, FS_PART, {}); }
+  progCache[key] = p; return p;
+}
+function makeMesh(pos, idx){
+  const m = {}; m.vbo = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, m.vbo); gl.bufferData(gl.ARRAY_BUFFER, pos, gl.STATIC_DRAW);
+  m.ibo = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ibo); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
+  m.count = idx.length; m.tris = idx.length/3; return m; }
+function genSphere(lat, lon){ const v = [], ix = [];
+  for (let i = 0; i <= lat; i++) { const th = i*Math.PI/lat, st = Math.sin(th), ct = Math.cos(th);
+    for (let j = 0; j <= lon; j++) { const ph = j*2*Math.PI/lon, x = st*Math.cos(ph), z = st*Math.sin(ph); v.push(x,ct,z,x,ct,z); } }
+  for (let i = 0; i < lat; i++) for (let j = 0; j < lon; j++) { const a = i*(lon+1)+j, b = a+lon+1; ix.push(a,b,a+1,a+1,b,b+1); }
+  return makeMesh(new Float32Array(v), new Uint16Array(ix)); }
+function genCube(){ const v = [], ix = [], f = [[0,0,1],[0,0,-1],[1,0,0],[-1,0,0],[0,1,0],[0,-1,0]];
+  f.forEach((n,k) => { let u = cross3(n,[0,1,0]); if (Math.hypot(u[0],u[1],u[2]) < 0.1) u = cross3(n,[1,0,0]); u = norm3(u); const w = cross3(n,u);
+    [[-1,-1],[1,-1],[1,1],[-1,1]].forEach(c => v.push(0.6*(n[0]+u[0]*c[0]+w[0]*c[1]),0.6*(n[1]+u[1]*c[0]+w[1]*c[1]),0.6*(n[2]+u[2]*c[0]+w[2]*c[1]),n[0],n[1],n[2]));
+    const b = k*4; ix.push(b,b+1,b+2,b,b+2,b+3); });
+  return makeMesh(new Float32Array(v), new Uint16Array(ix)); }
+function genCone(seg){ const v = [], ix = [];
+  for (let i = 0; i < seg; i++) { const a0 = i*2*Math.PI/seg, a1 = (i+1)*2*Math.PI/seg, am = (a0+a1)/2, nx = Math.cos(am)*0.894, nz = Math.sin(am)*0.894, b = v.length/6;
+    v.push(0,1,0,nx,0.447,nz, Math.cos(a0),-1,Math.sin(a0),Math.cos(a0)*0.894,0.447,Math.sin(a0)*0.894, Math.cos(a1),-1,Math.sin(a1),Math.cos(a1)*0.894,0.447,Math.sin(a1)*0.894); ix.push(b,b+1,b+2); }
+  const c = v.length/6; v.push(0,-1,0,0,-1,0);
+  for (let i = 0; i < seg; i++) { const q = i*2*Math.PI/seg, r = (i+1)*2*Math.PI/seg, bb = v.length/6; v.push(Math.cos(q),-1,Math.sin(q),0,-1,0,Math.cos(r),-1,Math.sin(r),0,-1,0); ix.push(c,bb+1,bb); }
+  return makeMesh(new Float32Array(v), new Uint16Array(ix)); }
+function genTorus(su, sv){ const v = [], ix = [], R = 0.7, r = 0.3;
+  for (let i = 0; i <= su; i++) { const u = i*2*Math.PI/su; for (let j = 0; j <= sv; j++) { const w = j*2*Math.PI/sv, cx = Math.cos(u), cz = Math.sin(u);
+    v.push((R+r*Math.cos(w))*cx, r*Math.sin(w), (R+r*Math.cos(w))*cz, Math.cos(w)*cx, Math.sin(w), Math.cos(w)*cz); } }
+  for (let i = 0; i < su; i++) for (let j = 0; j < sv; j++) { const a = i*(sv+1)+j, b = a+sv+1; ix.push(a,b,a+1,a+1,b,b+1); }
+  return makeMesh(new Float32Array(v), new Uint16Array(ix)); }
+function genQuad(){ return makeMesh(new Float32Array([-1,-1,0,0,0,1, 1,-1,0,0,0,1, -1,1,0,0,0,1, 1,1,0,0,0,1]), new Uint16Array([0,1,2,2,1,3])); }
+function bindMesh(m){ gl.bindBuffer(gl.ARRAY_BUFFER, m.vbo); gl.vertexAttribPointer(0,3,gl.FLOAT,false,24,0); gl.vertexAttribPointer(1,3,gl.FLOAT,false,24,12); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ibo); }
+function setAttribs(mask){ for (let i = 0; i < 5; i++) { if (mask & (1<<i)) gl.enableVertexAttribArray(i); else gl.disableVertexAttribArray(i); } }
+
+// individual-draw mesh types, in draw order: sphere 768, torus 768, cube 12, cone 32, quad 2 triangles
+const TYPE_TRIS = [768, 768, 12, 32, 2];
+const INST_TRIS = 10000; // one instanced sphere = 50 x 100 x 2 triangles
+function initResources(){
+  progCache = {}; G = {}; C.alloc = [];
+  G.types = [genSphere(16,24), genTorus(24,16), genCube(), genCone(16), genQuad()];
+  G.types.forEach((m,i) => { if (m.tris !== TYPE_TRIS[i]) throw new Error('mesh type ' + i + ' has ' + m.tris + ' tris, expected ' + TYPE_TRIS[i]); });
+  G.instMesh = genSphere(50,100); if (G.instMesh.tris !== INST_TRIS) throw new Error('instanced mesh tri count ' + G.instMesh.tris);
+  G.ground = makeMesh(new Float32Array([-300,GROUND_Y,100,0,1,0, 300,GROUND_Y,100,0,1,0, -300,GROUND_Y,-500,0,1,0, 300,GROUND_Y,-500,0,1,0]), new Uint16Array([0,1,2,2,1,3]));
+  G.corner = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, G.corner); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1,1,-1,-1,1,1,1]), gl.STATIC_DRAW);
+  G.ident = new Float32Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]);
+  G.applied = null; G.inst = null; G.indiv = null; G.part = null; G.sh = null; G.prog = null;
+}
+
+// ---------- scene plan: exact draw / triangle accounting ----------
+// Main camera pass = 1 ground draw (2 tris) + 1 instanced draw (K spheres x 10,000 tris) + I individual draws + 1 particle draw.
+// draws = 1 + 1 + I + 1 (particles on); geometry tris = 2 + K*10000 + sum(individual tris). Particle quads (2 tris each) and
+// shadow-pass triangles are counted and reported SEPARATELY and are not part of the 4,000,000.
+function solveIndiv(I, X){
+  if (X % 2) return null;
+  const e = (X/2) % 2, I2 = I - e, X2 = X - 2*e; if (I2 < 0) return null;
+  const r = X2 - 12*I2; if (r < 0) return null; // 756*m + 20*c = r  (m big meshes of 768, c cones, rest cubes)
+  let best = null, target = I2*0.45;
+  for (let m = 0; m <= I2; m++) { const rem = r - 756*m; if (rem < 0) break; if (rem % 20) continue; const c = rem/20, b = I2 - m - c; if (b < 0) continue;
+    if (!best || Math.abs(m - target) < Math.abs(best.m - target)) best = { m, c, b }; }
+  if (!best) return null;
+  const sph = Math.ceil(best.m/2), tor = best.m - sph;
+  return { counts:[sph, tor, best.b, best.c, e] };
+}
+function planScene(D, T, P){
+  const I = D - 2 - (P > 0 ? 1 : 0); if (I < 0) throw new Error('draws too low for plan');
+  const base = Math.floor((T - 2) / 2 / INST_TRIS);
+  for (let off = 0; off <= base + 5; off++) for (const k of (off ? [base-off, base+off] : [base])) {
+    if (k < 0) continue; const X = T - 2 - k*INST_TRIS; if (X < 0) continue;
+    const r = solveIndiv(I, X); if (r) return { K:k, I, counts:r.counts };
+  }
+  throw new Error('No exact plan for draws=' + D + ' tris=' + T);
+}
+function scatter(n, cov, seed){
+  const rnd = mulberry32(seed), tx = Math.tan(FOVY/2)*(W/H), ty = Math.tan(FOVY/2), focal = (H/2)/Math.tan(FOVY/2);
+  const rPx = Math.sqrt(cov*W*H/(Math.PI*Math.max(1,n))), cp = Math.cos(PITCH), sp = Math.sin(PITCH), out = new Float32Array(n*8);
+  for (let i = 0; i < n; i++) { const d = 6 + rnd()*26, u = (rnd()*2-1)*1.08, v = (rnd()*2-1)*1.08, cx = u*d*tx, cy = v*d*ty, r = rPx*d/focal;
+    let wy = cy*cp - d*sp; const wz = -cy*sp - d*cp; if (wy < GROUND_Y + r) wy = GROUND_Y + r;
+    const c = hsv(rnd(), 0.45+0.35*rnd(), 0.55+0.4*rnd()), o = i*8;
+    out[o]=cx; out[o+1]=wy; out[o+2]=wz; out[o+3]=r; out[o+4]=c[0]; out[o+5]=c[1]; out[o+6]=c[2]; out[o+7]=rnd(); }
+  return out; }
+function genLights(){
+  const rnd = mulberry32(777), a = [], tx = Math.tan(FOVY/2)*(W/H), ty = Math.tan(FOVY/2), cp = Math.cos(PITCH), sp = Math.sin(PITCH);
+  for (let i = 0; i < 128; i++) { const d = 5 + rnd()*26, u = rnd()*2-1, v = rnd()*2-1, cx = u*d*tx, cy = v*d*ty;
+    const wy = cy*cp - d*sp, wz = -cy*sp - d*cp, c = hsv(rnd(), 0.55+0.4*rnd(), 1);
+    a.push({ x:cx, y:Math.max(wy, GROUND_Y+1.2), z:wz, sp:0.3+rnd()*0.7, ph:rnd()*6.28, c }); }
+  return a; }
+const lpArr = new Float32Array(128*4), lcArr = new Float32Array(128*4);
+function updateLights(n, time){
+  const k = n <= 3 ? 1.0 : 1.8/Math.sqrt(n);
+  for (let i = 0; i < n; i++) { const L = LIGHTS[i], o = i*4;
+    lpArr[o] = L.x + Math.sin(time*L.sp+L.ph)*3; lpArr[o+1] = Math.max(L.y + Math.sin(time*L.sp*1.3+L.ph*2)*1.5, GROUND_Y+0.8); lpArr[o+2] = L.z + Math.cos(time*L.sp+L.ph)*3; lpArr[o+3] = 14;
+    lcArr[o] = L.c[0]*k; lcArr[o+1] = L.c[1]*k; lcArr[o+2] = L.c[2]*k; lcArr[o+3] = 1; }
+}
+
+// ---------- quality sync: runs every frame, rebuilds only what changed ----------
+function qKey(){ return [QUALITY.draws, QUALITY.tris, QUALITY.lights, QUALITY.shadowMaps, QUALITY.shadowSize, QUALITY.particles].join('|'); }
+function freeShadow(){ if (G.sh) { for (let i = 0; i < G.sh.tex.length; i++) { gl.deleteTexture(G.sh.tex[i]); gl.deleteFramebuffer(G.sh.fbo[i]); } G.sh = null; } }
+function buildShadow(n, res){
+  freeShadow(); if (!n) return;
+  if (res > gl.getParameter(gl.MAX_TEXTURE_SIZE)) throw new Error('shadow size ' + res + ' exceeds MAX_TEXTURE_SIZE');
+  const tex = [], fbo = [], vp = new Float32Array(16*n), dir = new Float32Array(3*n), Cn = [0,-2,-18], el = 0.9, ort = ortho(-24,24,-24,24,1,140);
+  for (let i = 0; i < n; i++) {
+    const az = 0.5 + i*2*Math.PI/n, d = [Math.cos(el)*Math.sin(az), Math.sin(el), Math.cos(el)*Math.cos(az)];
+    vp.set(mul(ort, lookAt([Cn[0]+d[0]*60, Cn[1]+d[1]*60, Cn[2]+d[2]*60], Cn, [0,1,0])), i*16); dir[i*3] = d[0]; dir[i*3+1] = d[1]; dir[i*3+2] = d[2];
+    const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, res, res, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, t, 0);
+    const st = gl.checkFramebufferStatus(gl.FRAMEBUFFER); if (st !== gl.FRAMEBUFFER_COMPLETE) throw new Error('shadow framebuffer incomplete 0x' + st.toString(16));
+    tex.push(t); fbo.push(f);
+    const err = gl.getError(); if (err) throw new Error('GL error 0x' + err.toString(16) + ' allocating shadow map ' + (i+1));
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  G.sh = { tex, fbo, vp, dir, res, n };
+}
+function syncQuality(){
+  const key = qKey(); if (G.applied === key) return;
+  const prev = G.applied ? G.appliedQ : {}; const Qn = Object.assign({}, QUALITY);
+  // draw plan + instanced + individual draws
+  if (!G.plan || prev.draws !== Qn.draws || prev.tris !== Qn.tris || (prev.particles > 0) !== (Qn.particles > 0)) {
+    const plan = planScene(Qn.draws, Qn.tris, Qn.particles); G.plan = plan;
+    if (G.inst) gl.deleteBuffer(G.inst.buf);
+    const data = scatter(plan.K, 0.9, 1234), b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    G.inst = { buf:b, n:plan.K };
+    const I = plan.I, d2 = scatter(I, 0.6, 4321), mats = new Float32Array(I*16), cols = new Float32Array(I*3), start = [0]; plan.counts.forEach((c,i) => start.push(start[i] + c));
+    for (let i = 0; i < I; i++) { const o = i*8, a = d2[o+7]*6.2831853, c = Math.cos(a), s = Math.sin(a), r = d2[o+3], m = i*16;
+      mats[m]=r*c; mats[m+2]=-r*s; mats[m+5]=r; mats[m+8]=r*s; mats[m+10]=r*c; mats[m+12]=d2[o]; mats[m+13]=d2[o+1]; mats[m+14]=d2[o+2]; mats[m+15]=1;
+      cols[i*3]=d2[o+4]; cols[i*3+1]=d2[o+5]; cols[i*3+2]=d2[o+6]; }
+    G.indiv = { mats, cols, start, tmp:new Float32Array(16) };
+  }
+  if (!G.lightsN || prev.lights !== Qn.lights) { if (Qn.lights > 128) throw new Error('lights > 128 not supported'); }
+  if (prev.shadowMaps !== Qn.shadowMaps || prev.shadowSize !== Qn.shadowSize) buildShadow(Qn.shadowMaps, Qn.shadowSize);
+  if (Qn.particles > 0 && (!G.part || G.part.max < Qn.particles)) {
+    if (G.part) gl.deleteBuffer(G.part.buf);
+    const a = new Uint16Array(Qn.particles*4), rnd = mulberry32(99); for (let i = 0; i < a.length; i++) a[i] = (rnd()*65535)|0;
+    const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, a, gl.STATIC_DRAW); G.part = { buf:b, max:Qn.particles, seed:a };
+  }
+  // compile every program the new state needs now, outside the timed draw path
+  getProg({ kind:'scene', ground:1, maxL:Qn.lights, nsh:Qn.shadowMaps }); getProg({ kind:'scene', inst:1, maxL:Qn.lights, nsh:Qn.shadowMaps }); getProg({ kind:'scene', maxL:Qn.lights, nsh:Qn.shadowMaps });
+  if (Qn.shadowMaps) getProg({ kind:'depth' }); if (Qn.particles) getProg({ kind:'particles' });
+  const first = !G.applied; G.applied = key; G.appliedQ = Qn;
+  if (!first && S.running) logEvent('quality', 'Quality state changed: ' + JSON.stringify(Qn));
+}
+
+// ---------- drawing ----------
+function updateCamera(time){
+  const yaw = 0.05*Math.sin(time*0.35), cp = Math.cos(PITCH), sp = Math.sin(PITCH);
+  camVP = mul(camProj, lookAt([0,0,0], [-Math.sin(yaw)*cp, -sp, -Math.cos(yaw)*cp], [0,1,0]));
+}
+function setCommon(p, time){
+  const Qa = G.appliedQ;
+  gl.uniformMatrix4fv(U(p,'uVP'), false, camVP); gl.uniform3f(U(p,'uCam'), 0,0,0);
+  gl.uniform3f(U(p,'uSunDir'), SUN[0],SUN[1],SUN[2]); gl.uniform3f(U(p,'uFog'), FOG[0],FOG[1],FOG[2]);
+  gl.uniform1i(U(p,'uNumLights'), Qa.lights); gl.uniform4fv(U(p,'uLP'), lpArr.subarray(0, Qa.lights*4)); gl.uniform4fv(U(p,'uLC'), lcArr.subarray(0, Qa.lights*4));
+  if (p.inst) gl.uniform1f(U(p,'uTime'), time);
+  if (G.sh && Qa.shadowMaps > 0) {
+    gl.uniformMatrix4fv(U(p,'uSVP'), false, G.sh.vp); gl.uniform3fv(U(p,'uSDir'), G.sh.dir); gl.uniform1f(U(p,'uSTexel'), 1/G.sh.res);
+    for (let i = 0; i < Qa.shadowMaps; i++) { gl.activeTexture(gl.TEXTURE0+i); gl.bindTexture(gl.TEXTURE_2D, G.sh.tex[i]); gl.uniform1i(U(p,'uSh'+i), i); }
+  }
+}
+function drawInstanced(){
+  bindMesh(G.instMesh); gl.bindBuffer(gl.ARRAY_BUFFER, G.inst.buf);
+  gl.vertexAttribPointer(2,4,gl.FLOAT,false,32,0); gl.vertexAttribPointer(3,4,gl.FLOAT,false,32,16);
+  gl.vertexAttribDivisor(2,1); gl.vertexAttribDivisor(3,1); setAttribs(15);
+  gl.drawElementsInstanced(gl.TRIANGLES, G.instMesh.count, gl.UNSIGNED_SHORT, 0, G.inst.n);
+}
+function shadowPasses(time){
+  const Qa = G.appliedQ, p = getProg({ kind:'depth' });
+  gl.useProgram(p);
+  for (let u = 0; u < Qa.shadowMaps; u++) { gl.activeTexture(gl.TEXTURE0+u); gl.bindTexture(gl.TEXTURE_2D, null); }
+  gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.colorMask(false,false,false,false); gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(2,4);
+  gl.uniform1f(U(p,'uTime'), time);
+  for (let i = 0; i < Qa.shadowMaps; i++) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, G.sh.fbo[i]); gl.viewport(0,0,G.sh.res,G.sh.res); gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.uniformMatrix4fv(U(p,'uVP'), false, G.sh.vp.subarray(i*16, i*16+16)); drawInstanced();
+  }
+  gl.disable(gl.POLYGON_OFFSET_FILL); gl.colorMask(true,true,true,true); gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+}
+function drawIndividual(p){
+  const d = G.indiv, loc1 = U(p,'uModel'), loc2 = U(p,'uColor'), m = d.mats, col = d.cols; setAttribs(3);
+  for (let g = 0; g < 5; g++) {
+    const a = d.start[g], b = d.start[g+1]; if (b <= a) continue; const mesh = G.types[g]; bindMesh(mesh); const cnt = mesh.count;
+    for (let i = a; i < b; i++) { gl.uniformMatrix4fv(loc1, false, m, i*16, 16); gl.uniform4f(loc2, col[i*3], col[i*3+1], col[i*3+2], 1); gl.drawElements(gl.TRIANGLES, cnt, gl.UNSIGNED_SHORT, 0); }
+  }
+}
+function drawParticles(time, n){
+  const p = getProg({ kind:'particles' }); gl.useProgram(p);
+  gl.disable(gl.CULL_FACE); gl.disable(gl.DEPTH_TEST); gl.depthMask(false); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
+  gl.uniformMatrix4fv(U(p,'uProj'), false, camProj); gl.uniform1f(U(p,'uTime'), time);
+  gl.uniform2f(U(p,'uHalf'), Math.tan(FOVY/2)*(W/H), Math.tan(FOVY/2)); gl.uniform2f(U(p,'uSize'), 8/cssW, 8/cssH); gl.uniform1f(U(p,'uInt'), 0.05);
+  gl.bindBuffer(gl.ARRAY_BUFFER, G.corner); gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, G.part.buf); gl.vertexAttribPointer(2,4,gl.UNSIGNED_SHORT,true,8,0); gl.vertexAttribDivisor(2,1); setAttribs(5);
+  gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n);
+  gl.disable(gl.BLEND); gl.depthMask(true); gl.enable(gl.DEPTH_TEST);
+}
+function drawScene(t){
+  syncQuality();
+  const Qa = G.appliedQ, time = t/1000;
+  updateCamera(time); updateLights(Qa.lights, time);
+  if (Qa.shadowMaps > 0) shadowPasses(time);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0,0,W,H);
+  gl.clearColor(FOG[0],FOG[1],FOG[2],1); gl.depthMask(true); gl.colorMask(true,true,true,true); gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK); gl.disable(gl.BLEND);
+  const gp = getProg({ kind:'scene', ground:1, maxL:Qa.lights, nsh:Qa.shadowMaps }); gl.useProgram(gp); setCommon(gp, time);
+  gl.uniformMatrix4fv(U(gp,'uModel'), false, G.ident); gl.uniform4f(U(gp,'uColor'), 1,1,1,1); bindMesh(G.ground); setAttribs(3);
+  gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0);
+  if (G.inst.n > 0) { const ip = getProg({ kind:'scene', inst:1, maxL:Qa.lights, nsh:Qa.shadowMaps }); gl.useProgram(ip); setCommon(ip, time); drawInstanced(); }
+  if (G.indiv.start[5] > 0) { const dp = getProg({ kind:'scene', maxL:Qa.lights, nsh:Qa.shadowMaps }); gl.useProgram(dp); setCommon(dp, time); drawIndividual(dp); }
+  if (Qa.particles > 0) drawParticles(time, Qa.particles);
+}
+
+// ---------- GL start-up ----------
+function sizeBuffer(){
+  cssW = window.innerWidth; cssH = window.innerHeight;
+  let w = TARGET_W, h = TARGET_H; if (forceBuf) { const m = /^(\d+)x(\d+)$/.exec(forceBuf); if (m) { w = +m[1]; h = +m[2]; } }
+  if (cssW > cssH && !forceBuf) { const t = w; w = h; h = t; } // landscape: swap
+  cv.width = w; cv.height = h; // explicit size, independent of devicePixelRatio, so the buffer is exactly 1080x2340
+  W = w; H = h; camProj = perspective(FOVY, W/H, NEAR, FAR);
+}
+function createGL(){
+  gl = cv.getContext('webgl2', { antialias:false, alpha:false, depth:true, stencil:false, powerPreference:'high-performance', preserveDrawingBuffer:false });
+  if (!gl) return false;
+  instrument(gl); return true;
+}
+cv.addEventListener('webglcontextlost', e => { e.preventDefault(); S.ctxLost = true; S.lastFrame = 0; logEvent('error','WebGL context lost'); });
+cv.addEventListener('webglcontextrestored', () => {
+  try { initResources(); LIGHTS = genLights(); S.ctxLost = false; logEvent('error','WebGL context restored, scene rebuilt'); }
+  catch (err) { logEvent('error','Re-init after context restore failed: ' + err.message); }
+});
+(function envCheck(){
+  const t = document.createElement('canvas'), ok = !!t.getContext('webgl2');
+  $('envInfo').innerHTML = 'Renderer: <b>' + (ok ? 'WebGL2' : 'NOT AVAILABLE (this test needs WebGL2)') + '</b> · Battery API: <b>' + ('getBattery' in navigator || fakeBatt ? 'present' : 'not available') +
+    '</b> · Wake Lock: <b>' + ('wakeLock' in navigator ? 'present' : 'not available') + '</b> · CPU cores: <b>' + (navigator.hardwareConcurrency || '?') + '</b>';
+  if (!ok) { $('startBtn').disabled = true; showErr('WebGL2 is not available in this browser, so this test cannot run.'); }
+})();
+
+// ---------- run ----------
+async function start(){
+  const miss = []; if (!ans.loc) miss.push('location'); if (!ans.apps) miss.push('background apps'); if (!ans.chg) miss.push('charging');
+  if (miss.length) { $('needInfo').textContent = 'Please answer: ' + miss.join(', ') + '.'; return; }
+  $('needInfo').textContent = '';
+  S.tester = { location:ans.loc, location_detail:$('locDetail').value.trim(), background_apps:ans.apps, background_apps_detail:$('appDetail').value.trim(),
+    charging_reported:ans.chg === 'yes', charging_prefill_source:ans.chgSource || 'not prefilled', charging_api_value_on_page_load:ans.chgApi === undefined ? null : ans.chgApi, charging_edited_by_tester:!!ans.chgEdited };
+  S.durS = chosenMin * 60;
+  S.samples = []; S.events = []; S.flags = []; S.liveFps = []; S.frameDeltas = []; S.flagged20 = S.flagged10 = false; S.done = false;
+  if (!qs.get('nofs')) { try { await document.documentElement.requestFullscreen({ navigationUI:'hide' }); await new Promise(r => setTimeout(r, 450)); } catch (e) {} }
+  $('start').classList.remove('on'); $('run').classList.add('on');
+  sizeBuffer();
+  try { if (!createGL()) throw new Error('WebGL2 context creation failed'); initResources(); LIGHTS = genLights(); }
+  catch (err) { S.info.glError = err.message; showErr('GL failed: ' + err.message); $('run').classList.remove('on'); $('start').classList.add('on'); return; }
+  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+  const nativeW = Math.round(cssW * (window.devicePixelRatio || 1)), nativeH = Math.round(cssH * (window.devicePixelRatio || 1));
+  S.mode = 'WebGL2';
+  S.info = Object.assign(S.info, { renderer:S.mode, gpu:dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : 'not available', build:BUILD,
+    drawingBuffer_requested:TARGET_W + 'x' + TARGET_H, drawingBufferWidth:gl.drawingBufferWidth, drawingBufferHeight:gl.drawingBufferHeight,
+    canvasAttr:cv.width + 'x' + cv.height, devicePixelRatio:window.devicePixelRatio || 1, cssViewport:cssW + 'x' + cssH, viewport_times_dpr:nativeW + 'x' + nativeH,
+    maxTextureSize:gl.getParameter(gl.MAX_TEXTURE_SIZE), cores:navigator.hardwareConcurrency || null, userAgent:navigator.userAgent, startedAt:new Date().toISOString(), plannedMin:chosenMin, plannedS:chosenMin*60, quick:QUICK });
+  S.info.canvasPx = S.info.drawingBufferWidth + 'x' + S.info.drawingBufferHeight;
+  $('info').textContent = S.mode + ' · buffer ' + S.info.canvasPx + ' px · DPR ' + S.info.devicePixelRatio + ' · viewport×DPR ' + S.info.viewport_times_dpr;
+  S.t0 = performance.now(); S.running = true; S.lastSampleT = 0; S.lastFrame = 0; S.hiddenInWindow = document.hidden;
+  logEvent('start', 'Run started: ' + fmt(S.durS) + ', budget ' + JSON.stringify(QUALITY) + ', buffer ' + S.info.canvasPx + (S.info.canvasPx !== TARGET_W + 'x' + TARGET_H ? ' (NOT the requested ' + TARGET_W + 'x' + TARGET_H + ')' : ''));
+  if (Math.abs(nativeW - TARGET_W) > 24 || Math.abs(nativeH - TARGET_H) > 80) logEvent('buffer', 'Viewport x DPR is ' + nativeW + 'x' + nativeH + ', the buffer is forced to ' + TARGET_W + 'x' + TARGET_H + ' and is scaled by the browser to fit');
+  await initBattery();
+  S.battStart = { level:S.batt.level, charging:S.batt.charging };
+  requestWake(); S.info.battery_charging_api_at_start = S.batt.charging;
+  if (fakeBatt === null && S.batt.charging != null && S.batt.charging !== S.tester.charging_reported) logEvent('charging', 'Tester said charging=' + S.tester.charging_reported + ' but the Battery API says ' + S.batt.charging);
+  S.raf = requestAnimationFrame(frame); S.tick = setInterval(tick, 250); autosave(false);
+}
+function frame(now){
+  if (!S.running) return;
+  S.raf = requestAnimationFrame(frame);
+  if (S.ctxLost) { S.lastFrame = 0; return; }
+  if (S.lastFrame) { const d = now - S.lastFrame; if (d < 10000) S.frameDeltas.push(d); }
+  S.lastFrame = now;
+  C.begin();
+  try { drawScene(now); } catch (err) { logEvent('error', 'Draw failed: ' + err.message); showErr('Draw failed: ' + err.message); finish('error'); return; }
+  C.end();
+}
+function tick(){
+  if (!S.running) return;
+  const e = elapsed(); updateFakeBatt();
+  if (e - S.lastSampleT >= SAMPLE_S) takeSample(e);
+  updateOverlay(e);
+  if (e >= S.durS) finish('completed');
+}
+function countsSnapshot(){
+  const l = C.last, w = C.win; if (!l) return null;
+  const c = { draws_main:l.draws_main, draws_main_instanced:l.instanced_draws_main, draws_shadow:l.draws_shadow, tris_geometry:l.tris_geometry, tris_particle_quads:l.tris_particle_quads, tris_shadow:l.tris_shadow,
+    lights_active:l.lights_active, light_uniform_vecs:l.light_uniform_vecs, shadow_passes:l.shadow_passes, shadow_pass_sizes:l.shadow_pass_sizes.join(','), particles_live:l.particles_live,
+    frames_counted:w ? w.n : 0, stable_in_window:true };
+  if (w) { for (const k of Object.keys(w.min)) if (w.min[k] !== w.max[k]) c.stable_in_window = false; if (!c.stable_in_window) { c.min = w.min; c.max = w.max; } if (w.sizes.size > 1) { c.stable_in_window = false; c.shadow_size_variants = [...w.sizes]; } }
+  return c;
+}
+function takeSample(e){
+  const win = e - S.lastSampleT;
+  const d = S.frameDeltas; S.frameDeltas = [];
+  let fps = null, low = null, worst = null;
+  if (d.length) {
+    const sum = d.reduce((a,b)=>a+b,0); fps = d.length / (sum / 1000);
+    const sorted = d.slice().sort((a,b)=>b-a); worst = sorted[0];
+    const k = Math.max(1, Math.floor(d.length * 0.01)); low = 1000 / (sorted.slice(0,k).reduce((a,b)=>a+b,0) / k);
+  }
+  const paused = S.hiddenInWindow || document.hidden; S.hiddenInWindow = document.hidden;
+  const s = { t_s:r1(e), elapsed:fmt(e), fps_avg:r1(fps), fps_1pct_low:r1(low), worst_frame_ms:r1(worst), frames:d.length,
+    battery_pct:S.batt.level == null ? null : Math.round(S.batt.level * 1000) / 10, charging:S.batt.charging, visible_whole_window:!paused,
+    counts:countsSnapshot(), quality:Object.assign({}, QUALITY) };
+  S.samples.push(s); S.lastSampleT = e; C.win = null;
+  if (fps != null) { S.liveFps.push(fps); if (S.liveFps.length > 60) S.liveFps.shift(); }
+  autosave(false);
+  S.hookCalls = (S.hookCalls || 0) + 1;
+  try { onBudgetSample(s); } catch (err) { logEvent('error', 'onBudgetSample threw: ' + err.message); }
+}
+function updateOverlay(e){
+  $('oElapsed').textContent = fmt(e); $('oRemain').textContent = fmt(S.durS - e);
+  const last = S.samples[S.samples.length-1], d = S.frameDeltas;
+  const cur = d.length > 5 ? d.length / (d.reduce((a,b)=>a+b,0)/1000) : (last && last.fps_avg);
+  $('oFps').textContent = cur ? cur.toFixed(1) : '–';
+  $('oBatt').textContent = S.batt.level == null ? 'n/a' : Math.round(S.batt.level*100) + '%' + (S.batt.charging ? ' ⚡' : '');
+  $('oBatt').title = S.batt.api; drawLive();
+  const l = C.last; if (!l) { $('counts').textContent = 'waiting for first frame…'; return; }
+  const q = QUALITY, mk = (v, b) => '<span class="' + (v === b ? 'ok' : 'bad') + '">' + nf(v) + '</span>/' + nf(b);
+  const sizes = l.shadow_pass_sizes.join(' ');
+  $('counts').innerHTML = 'counted per frame / budget\n' +
+    'buffer  ' + gl.drawingBufferWidth + '×' + gl.drawingBufferHeight + ' (want ' + TARGET_W + '×' + TARGET_H + ')\n' +
+    'draws   ' + mk(l.draws_main, q.draws) + '  (+' + l.draws_shadow + ' shadow)\n' +
+    'tris    ' + mk(l.tris_geometry, q.tris) + '\n' +
+    '        +' + nf(l.tris_particle_quads) + ' particle quad, +' + nf(l.tris_shadow) + ' shadow\n' +
+    'lights  ' + mk(l.lights_active, q.lights) + ' (' + l.light_uniform_vecs + ' vec4 uploaded)\n' +
+    'shadow  ' + mk(l.shadow_passes, q.shadowMaps) + ' passes @ ' + (sizes || '–') + '\n' +
+    'particl ' + mk(l.particles_live, q.particles) + '\n' +
+    'frames matching budget ' + nf(C.matchFrames) + '/' + nf(C.totalFrames);
+}
+function drawLive(){
+  const c = $('fpsGraph'), dpr = window.devicePixelRatio || 1, w = c.clientWidth * dpr, h = c.clientHeight * dpr;
+  if (c.width !== w) { c.width = w; c.height = h; }
+  const ctx = c.getContext('2d'); ctx.clearRect(0,0,w,h);
+  const a = S.liveFps; if (a.length < 2) return;
+  const max = Math.max(10, ...a) * 1.2;
+  ctx.strokeStyle = '#4fc3a1'; ctx.lineWidth = 2*dpr; ctx.beginPath();
+  a.forEach((v,i) => { const x = i/(a.length-1)*w, y = h - v/max*h; i ? ctx.lineTo(x,y) : ctx.moveTo(x,y); }); ctx.stroke();
+  ctx.fillStyle = '#9fb2c3'; ctx.font = (11*dpr) + 'px sans-serif'; ctx.fillText('FPS (last ' + a.length + ' samples, max ' + Math.round(max) + ')', 6*dpr, 13*dpr);
+}
+function finish(reason){
+  if (!S.running) return;
+  const e = elapsed(); if (e - S.lastSampleT >= 1) takeSample(e);
+  S.running = false; S.done = true;
+  S.events.push({ t:r1(e), type:'end', msg: reason === 'completed' ? 'Run completed' : reason === 'error' ? 'Run ended by an error' : 'Stopped early by user' });
+  cancelAnimationFrame(S.raf); clearInterval(S.tick);
+  if (S.wakeLock) { S.wakeLock.release().catch(()=>{}); }
+  try { if (document.fullscreenElement) document.exitFullscreen(); } catch (e2) {}
+  S.actualS = e; S.reason = reason; S.battEnd = { level:S.batt.level, charging:S.batt.charging };
+  $('lowWarn').style.display = 'none'; $('run').classList.remove('on'); $('summary').classList.add('on'); document.body.classList.add('sum');
+  buildSummary(); autosave(true);
+}
+$('startBtn').addEventListener('click', start);
+$('stopBtn').addEventListener('click', () => finish('stopped'));
+$('againBtn').addEventListener('click', () => { location.href = location.pathname; });
+
+// ---------- analysis (long-session.html logic, CPU parts removed) ----------
+function mean(a){ return a.length ? a.reduce((x,y)=>x+y,0)/a.length : null; }
+function analyse(){
+  const dur = S.actualS, good = S.samples.filter(s => s.fps_avg != null && s.frames >= 3 && s.visible_whole_window);
+  const first = S.samples.length ? S.samples[0].t_s : 0, lastT = S.samples.length ? S.samples[S.samples.length-1].t_s : dur;
+  const baseWin = Math.min(120, dur * 0.2), endWin = baseWin, rollWin = Math.min(60, Math.max(SAMPLE_S * 2, dur / 6));
+  const bCut = Math.max(baseWin, SAMPLE_S, first), eCut = Math.min(dur - Math.max(endWin, SAMPLE_S), lastT);
+  const baseS = good.filter(s => s.t_s <= Math.max(bCut, good.length ? good[0].t_s : 0));
+  const endS = good.filter(s => s.t_s >= Math.min(eCut, good.length ? good[good.length-1].t_s : 0));
+  const fpsStart = mean(baseS.map(s=>s.fps_avg)), fpsEnd = mean(endS.map(s=>s.fps_avg));
+  let throttleAt = null;
+  if (fpsStart) {
+    const thr = fpsStart * 0.85, roll = good.filter(s => s.t_s > baseWin).map(s => ({ t:s.t_s, v:mean(good.filter(x => x.t_s > s.t_s - rollWin && x.t_s <= s.t_s).map(x=>x.fps_avg)) }));
+    for (let i = 0; i < roll.length; i++) { if (roll[i].v > thr) continue; let ok = true, j = i;
+      for (; j < roll.length && roll[j].t <= roll[i].t + rollWin; j++) if (roll[j].v > thr) { ok = false; break; }
+      if (ok) { throttleAt = Math.max(0, roll[i].t - rollWin); break; } }
+  }
+  const bS = S.battStart && S.battStart.level, bE = S.battEnd && S.battEnd.level;
+  const drop = bS != null && bE != null ? (bS - bE) * 100 : null, perHour = drop != null && dur > 0 ? drop / (dur / 3600) : null;
+  const lows = good.map(s => s.fps_1pct_low).filter(x => x != null), worsts = good.map(s => s.worst_frame_ms).filter(x => x != null);
+  return { dur, baseWin, rollWin, fpsStart, fpsEnd, throttleAt, bS, bE, drop, perHour, chargingChanged:S.events.some(e => e.type === 'charging'),
+    fpsOverall:mean(good.map(s=>s.fps_avg)), low1Worst:lows.length ? Math.min(...lows) : null, worstFrame:worsts.length ? Math.max(...worsts) : null,
+    pausedSamples:S.samples.filter(s => !s.visible_whole_window).length, noFrameSamples:S.samples.filter(s => s.visible_whole_window && (s.fps_avg == null || s.frames < 3)).length,
+    unstableCountSamples:S.samples.filter(s => s.counts && !s.counts.stable_in_window).length };
+}
+function buildSummary(){
+  const A = analyse(); S.summary = A;
+  A.budget_check = { frames_counted:C.totalFrames, frames_matching_all_budget_numbers:C.matchFrames, first_mismatch:C.firstMismatch };
+  const pct = (a,b) => a && b != null ? ((b - a) / a * 100).toFixed(1) + '%' : 'n/a';
+  const winTxt = A.baseWin >= 120 ? 'first 2 min' : 'first ' + fmt(A.baseWin) + ' (short run)', endTxt = A.baseWin >= 120 ? 'last 2 min' : 'last ' + fmt(A.baseWin) + ' (short run)';
+  const li = C.last;
+  const rows = [
+    ['Duration run', fmt(A.dur) + ' of ' + fmt(S.durS) + (S.reason === 'stopped' ? ' (stopped early)' : '')],
+    ['Drawing buffer', S.info.canvasPx + ' (requested ' + S.info.drawingBuffer_requested + '), DPR ' + S.info.devicePixelRatio + ', viewport×DPR ' + S.info.viewport_times_dpr],
+    ['Tester', S.tester.location + (S.tester.location_detail ? ' (' + S.tester.location_detail + ')' : '') + ' · apps: ' + S.tester.background_apps + (S.tester.background_apps_detail ? ' (' + S.tester.background_apps_detail + ')' : '') + ' · charging: ' + (S.tester.charging_reported ? 'yes' : 'no')],
+    ['Battery source', S.batt.api],
+    ['Battery start → end', A.bS == null ? 'Battery API not available' : (A.bS*100).toFixed(0) + '% → ' + (A.bE*100).toFixed(0) + '%' + (S.battStart.charging ? ' (charging at start!)' : '')],
+    ['Battery drop', A.drop == null ? 'n/a' : A.drop.toFixed(1) + ' pts' + (A.perHour != null && A.dur >= 60 ? ' (' + A.perHour.toFixed(1) + ' %/hour)' : '')],
+    ['FPS average (all samples)', A.fpsOverall == null ? 'n/a' : A.fpsOverall.toFixed(1)],
+    ['Worst 1% low / worst frame', (A.low1Worst == null ? 'n/a' : A.low1Worst.toFixed(1) + ' FPS') + ' / ' + (A.worstFrame == null ? 'n/a' : A.worstFrame.toFixed(1) + ' ms')],
+    ['FPS start (' + winTxt + ')', A.fpsStart == null ? 'n/a' : A.fpsStart.toFixed(1)],
+    ['FPS end (' + endTxt + ')', A.fpsEnd == null ? 'n/a' : A.fpsEnd.toFixed(1) + ' (' + pct(A.fpsStart, A.fpsEnd) + ')'],
+    ['Throttling set in', A.throttleAt == null ? 'Not detected' : 'at ' + fmt(A.throttleAt) + ' elapsed'],
+    ['Budget counted (last frame)', li ? nf(li.draws_main) + ' draws · ' + nf(li.tris_geometry) + ' tris (+' + nf(li.tris_particle_quads) + ' particle quad tris) · ' + li.lights_active + ' lights · ' + li.shadow_passes + ' shadow passes @ ' + li.shadow_pass_sizes.join(' ') + ' · ' + nf(li.particles_live) + ' particles' : 'no frames'],
+    ['Frames matching budget', nf(C.matchFrames) + ' of ' + nf(C.totalFrames) + (C.matchFrames === C.totalFrames && C.totalFrames ? ' (all)' : ' (MISMATCH, see export)')],
+    ['Samples', S.samples.length + ' every ' + SAMPLE_S + ' s' + (A.pausedSamples ? ' · ' + A.pausedSamples + ' paused/hidden (excluded from FPS stats)' : '') + (A.noFrameSamples ? ' · ' + A.noFrameSamples + ' with under 3 frames (excluded)' : '')]
+  ];
+  $('sumTable').innerHTML = rows.map(r => '<tr><td>' + r[0] + '</td><td>' + r[1] + '</td></tr>').join('') +
+    '<tr><td colspan="2" style="color:#9fb2c3;font-size:.85rem">Throttling = first time the ' + fmt(A.rollWin) + ' rolling FPS drops 15% or more below the ' + winTxt + ' baseline and stays there for ' + fmt(A.rollWin) + ' (or to the end). <b>Thermal state is inferred from FPS, not measured</b> — a web page cannot read device temperature.' +
+    (A.chargingChanged ? '<br><span class="flag">Charging state changed during the run — battery figures are not a clean reading.</span>' : '') + '</td></tr>';
+  const fl = S.events.filter(e => ['flag','charging','visibility','error','wakelock','battery','quality','buffer'].includes(e.type));
+  $('flagList').innerHTML = (S.flags.length ? '<p class="note" style="font-size:.85rem">Battery marks (20% / 10%) are <b>draft marks (team note M-750099), not proven limits</b>.</p>' : '<p class="note">No battery marks hit.</p>') +
+    fl.map(e => '<div class="ev ' + (e.type === 'flag' || e.type === 'charging' ? 'flag' : '') + '">[' + fmt(e.t) + '] ' + (e.type === 'flag' ? '⚑ DRAFT MARK: ' : '') + e.msg + '</div>').join('');
+  drawChart(A); $('sumText').value = textSummary(A, winTxt, endTxt);
+}
+function textSummary(A, winTxt, endTxt){
+  const L = [], li = C.last;
+  L.push('S24 budget-scene stress test — ' + new Date().toLocaleString());
+  L.push('Run: ' + fmt(A.dur) + ' of ' + fmt(S.durS) + (S.reason === 'stopped' ? ' (stopped early)' : '') + ', ' + S.mode + ', buffer ' + S.info.canvasPx);
+  L.push('Tester: ' + S.tester.location + ', apps ' + S.tester.background_apps + ', charging ' + (S.tester.charging_reported ? 'yes' : 'no'));
+  L.push('Budget counted: ' + (li ? li.draws_main + ' draws, ' + li.tris_geometry + ' tris, ' + li.lights_active + ' lights, ' + li.shadow_passes + ' shadow passes (' + li.shadow_pass_sizes.join(' ') + '), ' + li.particles_live + ' particles' : 'none') + '; ' + C.matchFrames + '/' + C.totalFrames + ' frames matched');
+  L.push('Battery: ' + (A.bS == null ? 'Battery API not available' : (A.bS*100).toFixed(0) + '% -> ' + (A.bE*100).toFixed(0) + '%, drop ' + A.drop.toFixed(1) + ' pts' + (A.dur >= 60 ? ' (' + A.perHour.toFixed(1) + ' %/h)' : '')) + ' [' + S.batt.api + ']');
+  L.push('FPS avg ' + (A.fpsOverall == null ? 'n/a' : A.fpsOverall.toFixed(1)) + ' | ' + winTxt + ': ' + (A.fpsStart == null ? 'n/a' : A.fpsStart.toFixed(1)) + ' | ' + endTxt + ': ' + (A.fpsEnd == null ? 'n/a' : A.fpsEnd.toFixed(1)));
+  L.push('Throttling: ' + (A.throttleAt == null ? 'not detected' : 'set in at ' + fmt(A.throttleAt)) + ' (thermal state inferred from FPS, not measured)');
+  S.flags.forEach(f => L.push('DRAFT MARK (not a proven limit): ' + f.msg));
+  if (A.chargingChanged) L.push('WARNING: charging state changed during run - battery reading spoiled');
+  L.push('Designed and created by SlimeTrail Productions');
+  return L.join('\n');
+}
+function drawChart(A){
+  const c = $('chart'), dpr = window.devicePixelRatio || 1; c.width = c.clientWidth * dpr; c.height = c.clientHeight * dpr;
+  const ctx = c.getContext('2d'), w = c.width, h = c.height, padL = 40*dpr, padR = 40*dpr, padT = 12*dpr, padB = 26*dpr, pw = w - padL - padR, ph = h - padT - padB;
+  ctx.fillStyle = '#0f1922'; ctx.fillRect(0,0,w,h);
+  const data = S.samples, T = Math.max(A.dur, 1), fmax = Math.max(10, ...data.map(s => s.fps_avg || 0)) * 1.1, bat = data.filter(s => s.battery_pct != null);
+  const bmin = bat.length ? Math.max(0, Math.floor(Math.min(...bat.map(s=>s.battery_pct)) - 2)) : 0, bmax = bat.length ? Math.min(100, Math.ceil(Math.max(...bat.map(s=>s.battery_pct)) + 2)) : 100;
+  const X = t => padL + t / T * pw;
+  ctx.strokeStyle = '#22313f'; ctx.lineWidth = 1; ctx.fillStyle = '#9fb2c3'; ctx.font = (10*dpr) + 'px sans-serif';
+  for (let i = 0; i <= 4; i++) { const y = padT + ph * i / 4; ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL+pw, y); ctx.stroke();
+    ctx.textAlign = 'right'; ctx.fillText(Math.round(fmax * (1 - i/4)), padL - 4*dpr, y + 3*dpr);
+    if (bat.length) { ctx.textAlign = 'left'; ctx.fillText((bmax - (bmax - bmin) * i / 4).toFixed(bmax - bmin < 8 ? 1 : 0) + '%', padL + pw + 4*dpr, y + 3*dpr); } }
+  ctx.textAlign = 'center'; for (let i = 0; i <= 4; i++) ctx.fillText(fmt(T * i / 4), X(T * i / 4), h - 8*dpr);
+  ctx.strokeStyle = '#4fc3a1'; ctx.lineWidth = 2*dpr; ctx.beginPath(); let st = false;
+  data.forEach(s => { if (s.fps_avg == null) { st = false; return; } const x = X(s.t_s), y = padT + ph * (1 - s.fps_avg / fmax); st ? ctx.lineTo(x,y) : ctx.moveTo(x,y); st = true; }); ctx.stroke();
+  if (bat.length) { ctx.strokeStyle = '#ffb347'; ctx.beginPath(); bat.forEach((s,i) => { const x = X(s.t_s), y = padT + ph * (1 - (s.battery_pct - bmin) / Math.max(1, bmax - bmin)); i ? ctx.lineTo(x,y) : ctx.moveTo(x,y); }); ctx.stroke(); }
+  else { ctx.fillStyle = '#ffb347'; ctx.textAlign = 'left'; ctx.fillText('Battery API not available', padL + 6*dpr, padT + 12*dpr); }
+  if (A.throttleAt != null) { ctx.strokeStyle = '#ff5d5d'; ctx.setLineDash([6*dpr, 4*dpr]); ctx.beginPath(); ctx.moveTo(X(A.throttleAt), padT); ctx.lineTo(X(A.throttleAt), padT+ph); ctx.stroke(); ctx.setLineDash([]); }
+  S.flags.forEach(f => { ctx.fillStyle = '#ffb347'; ctx.fillRect(X(f.t) - 1*dpr, padT, 2*dpr, ph); });
+}
+
+// ---------- export + autosave ----------
+function json(partial){
+  return JSON.stringify({ tool:'SlimeTrail budget-scene stress test', build:BUILD, partial:!!partial, tester:S.tester, info:S.info, planned_s:S.durS, actual_s:r1(S.actualS != null ? S.actualS : (S.running ? elapsed() : 0)), end_reason:S.reason || (partial ? 'in progress or interrupted' : null),
+    battery_api:S.batt.api, onBudgetSample_calls:S.hookCalls || 0,
+    budget:{ quality_state_at_start:S.info.quality_at_start || Object.assign({}, QUALITY),
+      definitions:'draws = every draw call in the camera pass (ground 1 + instanced 1 + individual + particles 1). tris_geometry = triangles submitted by non-particle camera-pass draws (ground 2 + instanced + individual). Particle quad triangles (2 per particle) and shadow-pass draws/triangles are counted separately. Shadow casters = the instanced spheres only. All counts are measured by wrapping the GL draw calls each frame.',
+      plan:G && G.plan ? { instanced_spheres:G.plan.K, individual_draws:G.plan.I, individual_by_type:{ sphere768:G.plan.counts[0], torus768:G.plan.counts[1], cube12:G.plan.counts[2], cone32:G.plan.counts[3], quad2:G.plan.counts[4] } } : null,
+      shadow_texture_allocations:C.alloc.slice(0,8), check:{ frames_counted:C.totalFrames, frames_matching_all_budget_numbers:C.matchFrames, first_mismatch:C.firstMismatch } },
+    summary:S.summary, flags:S.flags, events:S.events, samples:S.samples }, null, 2);
+}
+window.__stress.json = json; window.__stress.Q = QUALITY; window.__stress.C = C; window.__stress.hook = () => onBudgetSample;
+const AUTOSAVE_KEY = 'slimetrail.budgetscene.autosave';
+function autosave(final){ try { localStorage.setItem(AUTOSAVE_KEY, JSON.stringify({ final:!!final, savedAt:new Date().toISOString(), json:json(!final) })); } catch (e) {} }
+function dl(name, text, type){ const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name;
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000); }
+const stamp = () => new Date().toISOString().replace(/[:.]/g,'-').slice(0,19);
+$('jsonBtn').addEventListener('click', () => dl('budget-scene-log-' + stamp() + '.json', json(false), 'application/json'));
+async function copyText(t, msg){ try { await navigator.clipboard.writeText(t); $('copyMsg').textContent = ' ' + msg; }
+  catch (e) { const ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta); ta.select(); const ok = document.execCommand && document.execCommand('copy'); ta.remove(); $('copyMsg').textContent = ok ? ' ' + msg : ' Copy failed: use Download JSON'; } }
+$('copyJsonBtn').addEventListener('click', () => copyText(json(false), 'JSON copied'));
+$('copyBtn').addEventListener('click', () => copyText($('sumText').value, 'Summary copied'));
+(function recoverCheck(){ try { const sv = JSON.parse(localStorage.getItem(AUTOSAVE_KEY) || 'null');
+  if (sv && sv.json && !sv.final) { $('recover').style.display = 'block'; $('recoverTxt').textContent = 'A run saved at ' + new Date(sv.savedAt).toLocaleString() + ' did NOT finish (tab closed or crashed). Its partial results were autosaved on this phone.';
+    $('recoverBtn').addEventListener('click', () => dl('budget-scene-log-partial-' + stamp() + '.json', sv.json, 'application/json')); } } catch (e) {} })();
+// record the quality state the run starts with
+S.info.quality_at_start = Object.assign({}, QUALITY);
+
+if (qs.get('autostart') === '1') { ans.loc = ans.loc || 'other'; ans.apps = ans.apps || 'none'; ans.chg = ans.chg || 'no'; start(); }
+})();
+</script>
+</body>
+</html>
