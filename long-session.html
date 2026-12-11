@@ -76,6 +76,11 @@
     </div>
   </div>
 
+  <div class="group">
+    <label class="t" style="margin:0"><input type="checkbox" id="fullRes" checked style="width:26px;height:26px;vertical-align:middle;margin:0 10px 0 0">Full resolution</label>
+    <p class="note" style="margin:6px 0 0;font-size:.85rem">On: real screen pixel ratio, no cap, scale 1.0 at every level. Off: old behavior (pixel ratio capped at 2, per-level scale).</p>
+  </div>
+
   <div class="group" id="envInfo" style="font-size:.9rem;color:var(--dim)">Checking device features…</div>
   <button class="big" id="startBtn">Start</button>
 </section>
@@ -159,7 +164,7 @@ selChips($('loadChips'), chosenLoad);
 const S = { running:false, done:false, mode:'', t0:0, durS:0, load:'', samples:[], events:[], flags:[],
   frameDeltas:[], lastFrame:0, workerIters:0, workers:[], workerUrl:null, battery:null, wakeLock:null,
   hiddenInWindow:false, lastSampleT:0, raf:0, tick:0, sampleTimer:0, batt:{level:null, charging:null, api:'pending'},
-  liveFps:[], summary:null, flagged20:false, flagged10:false, info:{} };
+  liveFps:[], summary:null, flagged20:false, flagged10:false, info:{}, fullRes:true, res:null };
 window.__stress = S; // test hook
 
 function elapsed(){ return (performance.now() - S.t0) / 1000; }
@@ -272,10 +277,33 @@ void main(){
 const VERT = `attribute vec2 aPos; void main(){ gl_Position = vec4(aPos, 0.0, 1.0); }`;
 
 function sizeCanvas(c, scale){
-  const dpr = Math.min(window.devicePixelRatio || 1, 2); // cap so heavy stays heavy but avoids GPU watchdog resets
+  // Full resolution: real devicePixelRatio, no cap. Off: cap so heavy stays heavy but avoids GPU watchdog resets
+  const dpr = S.fullRes ? (window.devicePixelRatio || 1) : Math.min(window.devicePixelRatio || 1, 2);
   c.width = Math.max(1, Math.round(innerWidth * dpr * scale));
   c.height = Math.max(1, Math.round(innerHeight * dpr * scale));
+  return dpr;
 }
+// resolution log (top of results JSON): one entry per canvas size change, with time
+function resEntry(reason){
+  const c = $('gl');
+  return { t: r1(S.running ? elapsed() : 0), at: new Date().toISOString(), reason,
+    canvas_device_px: { w: c.width, h: c.height }, css_px: { w: innerWidth, h: innerHeight },
+    devicePixelRatio: window.devicePixelRatio || 1 };
+}
+function noteRes(reason, scale, dprUsed){
+  const e = resEntry(reason);
+  if (scale != null) { S.res.applied_scale = scale; S.res.dpr_used = dprUsed; }
+  e.applied_scale = S.res.applied_scale; e.dpr_used = S.res.dpr_used;
+  Object.assign(S.res, { canvas_device_px: e.canvas_device_px, css_px: e.css_px, devicePixelRatio: e.devicePixelRatio });
+  S.res.changes.push(e); return e;
+}
+window.addEventListener('resize', () => {
+  if (!S.running) return;
+  const last = S.res.changes[S.res.changes.length-1];
+  const e = resEntry('window resize (page does not resize the canvas during a run)');
+  if (last && last.css_px.w === e.css_px.w && last.css_px.h === e.css_px.h && last.devicePixelRatio === e.devicePixelRatio) return;
+  e.applied_scale = S.res.applied_scale; e.dpr_used = S.res.dpr_used; S.res.changes.push(e);
+});
 function initGL(canvas, steps){
   let gl = null, mode = '';
   if (!force2d) {
@@ -295,7 +323,8 @@ function initGL(canvas, steps){
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
   const loc = gl.getAttribLocation(prog, 'aPos'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
   const uRes = gl.getUniformLocation(prog, 'uRes'), uTime = gl.getUniformLocation(prog, 'uTime');
-  canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); logEvent('error','WebGL context lost'); });
+  canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); logEvent('error','WebGL context lost');
+    const r = resEntry('WebGL context lost (no fallback in this path; canvas size unchanged)'); r.applied_scale = S.res.applied_scale; r.dpr_used = S.res.dpr_used; S.res.changes.push(r); });
   return { mode, draw(t){ gl.viewport(0,0,canvas.width,canvas.height); gl.uniform2f(uRes, canvas.width, canvas.height); gl.uniform1f(uTime, t); gl.drawArrays(gl.TRIANGLES, 0, 3); } };
 }
 function init2D(canvas, steps){
@@ -324,10 +353,14 @@ async function start(){
   S.flagged20 = S.flagged10 = false; S.done = false;
   $('start').classList.remove('on'); $('run').classList.add('on');
   const canvas = $('gl');
-  sizeCanvas(canvas, cfg.scale);
+  S.fullRes = $('fullRes').checked;
+  const scale = S.fullRes ? 1.0 : cfg.scale;
+  S.res = { full_resolution: S.fullRes, canvas_device_px: null, css_px: null, devicePixelRatio: null, dpr_used: null, applied_scale: null, changes: [] };
+  noteRes('initial size', scale, sizeCanvas(canvas, scale));
   try { renderer = initGL(canvas, cfg.steps); } catch (err) { renderer = null; S.info.glError = err.message; }
   if (!renderer) {
-    const c2 = canvas.cloneNode(); canvas.replaceWith(c2); sizeCanvas(c2, Math.min(cfg.scale, 0.6));
+    const c2 = canvas.cloneNode(); canvas.replaceWith(c2); const fs = Math.min(scale, 0.6);
+    noteRes('0.6 fallback to 2D canvas: ' + (force2d ? 'force2d test param' : S.info.glError ? 'WebGL failed: ' + S.info.glError : 'WebGL not available'), fs, sizeCanvas(c2, fs));
     renderer = init2D(c2, cfg.steps);
   }
   S.mode = renderer.mode;
@@ -538,7 +571,7 @@ function csv(){
   return lines.join('\n');
 }
 function json(){
-  return JSON.stringify({ tool:'SlimeTrail long-session stress test', info:S.info, planned_s:S.durS, actual_s:r1(S.actualS), end_reason:S.reason,
+  return JSON.stringify({ tool:'SlimeTrail long-session stress test', resolution:S.res, info:S.info, planned_s:S.durS, actual_s:r1(S.actualS), end_reason:S.reason,
     battery_api:S.batt.api, summary:S.summary, flags_note:'Battery marks are draft marks (M-750099), not proven limits. Thermal state inferred from FPS, not measured.',
     flags:S.flags, events:S.events, samples:S.samples }, null, 2);
 }
