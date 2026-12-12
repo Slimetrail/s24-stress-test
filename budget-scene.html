@@ -134,6 +134,7 @@
     </div>
     <canvas id="fpsGraph"></canvas>
     <div id="info"></div>
+    <div id="autoBar" style="display:none;font:12px/1.35 ui-monospace,monospace;color:#ffe9a8;margin-top:6px"></div>
     <div id="counts"></div>
     <div id="dbg" style="display:none;margin-top:6px">Force shadow tier:
       <button class="mid" data-tier="0">0</button><button class="mid" data-tier="1">1</button><button class="mid" data-tier="2">2</button></div>
@@ -145,6 +146,7 @@
 <section id="summary" class="screen">
   <h1>Run summary</h1>
   <table class="sum" id="sumTable"></table>
+  <div id="autoLog"></div>
   <h2>FPS and battery over time</h2>
   <canvas id="chart"></canvas>
   <p class="note" style="font-size:.85rem">Green = 5 s average FPS (left axis). Orange = battery % (right axis). Red dashed line = throttling onset (if found).</p>
@@ -228,6 +230,15 @@ const LOAD = { multiplier:1, source:'default', requested:null, pixelCost:1, pixe
   const l = qs.get('load'); if (l != null) { const v = parseFloat(l); LOAD.requested = l; if (isFinite(v)) { LOAD.multiplier = clampTo(v, LOAD_MIN, LOAD_MAX); LOAD.source = 'url'; } }
   const x = qs.get('pix'); if (x != null) { const v = parseFloat(x); LOAD.pixelRequested = x; if (isFinite(v)) { LOAD.pixelCost = clampTo(v, PIX_MIN, PIX_MAX); LOAD.pixelSource = 'url'; } }
 })();
+// ---------- auto-tune switches (see auto-tune.md). Plain ?load= runs never read any of this. ----------
+const AUTO_ON = qs.get('auto') === '1';
+const AUTO_TEST = AUTO_ON && qs.get('autotest') === '1'; // test only: shortens times and feeds synthetic frame times. Needs BOTH ?auto=1 and ?autotest=1.
+if (AUTO_ON && LOAD.source === 'default') { LOAD.multiplier = 0.35; LOAD.source = 'auto start'; } // ?auto=1 starts at 0.35x unless ?load= gave a usable value
+const AUTO_P = AUTO_ON ? (function(){
+  const num = (k, d) => { const v = parseFloat(qs.get(k)); return AUTO_TEST && isFinite(v) && v > 0 ? v : d; };
+  return { winS:num('aw', 60), firstStep:0.10, minStep:0.025, passLow:58, settleS:num('asettle', 180), holdS:num('ahold', 1200),
+    skipFrames:Math.round(num('askip', 4)), startDefault:0.35 };
+})() : null;
 function loadTargets(m, maxFragVec){
   const cap = Math.min(LIGHT_HARD_CAP, Math.max(1, Math.floor(((maxFragVec || 224) - LIGHT_RESERVED_VEC4) / 2)));
   const lr = Math.max(1, Math.round(BASE_BUDGET.lights * m));
@@ -262,11 +273,13 @@ function applyTestQ(){ // test only: ?q=draws:500,tris:200000,particles:2000,lig
   return q || null;
 }
 (function testOverrides(){ applyTestQ(); if (qs.get('tier') != null) QUALITY.shadowTier = clampTier(+qs.get('tier')); })();
+let AUTO = null; // auto-tune state, only set by ?auto=1 (see the AUTO-TUNE section)
 function onBudgetSample(sample){ /* intentionally empty: hook for a future quality step-down. */ }
 
 let chosenMin = PLANNED_MIN;
 if (qs.get('minutes')) { const m = parseFloat(qs.get('minutes')); if (m > 0) chosenMin = m; }
 if (QUICK) chosenMin = 20 / 60;
+if (AUTO_ON && !qs.get('minutes') && !QUICK) chosenMin = AUTO_TEST ? 15 : 240; // auto mode ends when a level has held; this is only the safety cap
 
 const $ = id => document.getElementById(id);
 function fmt(s){ s = Math.max(0, Math.round(s)); const h = Math.floor(s/3600), m = Math.floor(s%3600/60), x = s%60;
@@ -291,7 +304,7 @@ function selChips(box, v){ [...box.children].forEach(c => c.classList.toggle('se
 $('locChips').addEventListener('click', e => { if (!e.target.dataset.v) return; ans.loc = e.target.dataset.v; selChips($('locChips'), ans.loc); });
 $('appChips').addEventListener('click', e => { if (!e.target.dataset.v) return; ans.apps = e.target.dataset.v; selChips($('appChips'), ans.apps); });
 $('chgChips').addEventListener('click', e => { if (!e.target.dataset.v) return; ans.chg = e.target.dataset.v; ans.chgEdited = true; selChips($('chgChips'), ans.chg); });
-$('durTxt').textContent = fmt(chosenMin * 60) + (chosenMin !== PLANNED_MIN ? ' (test override)' : '');
+$('durTxt').textContent = AUTO_ON ? 'up to ' + fmt(chosenMin * 60) + ' (auto-tune ends as soon as one load level has held ' + fmt(AUTO_P.holdS) + ' straight)' : fmt(chosenMin * 60) + (chosenMin !== PLANNED_MIN ? ' (test override)' : '');
 $('tierChips').addEventListener('click', e => { if (e.target.dataset.v == null) return; QUALITY.shadowTier = clampTier(+e.target.dataset.v); selChips($('tierChips'), QUALITY.shadowTier); });
 selChips($('tierChips'), QUALITY.shadowTier);
 function chipsFor(box, steps, cur){ box.innerHTML = steps.map(v => '<button class="chip" data-v="' + v + '">' + v + 'x</button>').join('');
@@ -299,7 +312,7 @@ function chipsFor(box, steps, cur){ box.innerHTML = steps.map(v => '<button clas
 function renderLoadNote(){ const t = loadTargets(LOAD.multiplier, 9999), T = SHADOW_TIERS[QUALITY.shadowTier];
   $('nDraws').textContent = nf(t.draws); $('nTris').textContent = nf(t.tris); $('nLights').textContent = t.lights_requested; $('nParts').textContent = nf(t.particles);
   $('nShadow').textContent = (T.maps === 2 ? 'two ' : 'one ') + T.res + '×' + T.res;
-  $('loadNote').textContent = (LOAD.multiplier !== 1 ? ' (load ' + LOAD.multiplier + 'x of the full provisional budget)' : '') + (LOAD.pixelCost !== 1 ? ', extra per-pixel shading ' + LOAD.pixelCost + 'x' : ''); }
+  $('loadNote').textContent = (LOAD.multiplier !== 1 ? ' (load ' + LOAD.multiplier + 'x of the full provisional budget)' : '') + (LOAD.pixelCost !== 1 ? ', extra per-pixel shading ' + LOAD.pixelCost + 'x' : '') + (AUTO_ON ? ', AUTO-TUNE ON: starts at ' + LOAD.multiplier + 'x and steps the load itself' : ''); }
 chipsFor($('loadChips'), LOAD_STEPS, LOAD.multiplier); chipsFor($('pixChips'), PIX_STEPS, LOAD.pixelCost); renderLoadNote();
 $('loadChips').addEventListener('click', e => { if (e.target.dataset.v == null) return; LOAD.multiplier = +e.target.dataset.v; LOAD.source = 'start screen'; selChips($('loadChips'), LOAD.multiplier); renderLoadNote(); });
 $('pixChips').addEventListener('click', e => { if (e.target.dataset.v == null) return; LOAD.pixelCost = +e.target.dataset.v; LOAD.pixelSource = 'start screen'; selChips($('pixChips'), LOAD.pixelCost); renderLoadNote(); });
@@ -360,8 +373,8 @@ async function requestWake(){
 }
 document.addEventListener('visibilitychange', () => {
   if (!S.running) return;
-  if (document.hidden) { S.hiddenInWindow = true; S.lastFrame = 0; logEvent('visibility','Page hidden - rendering paused by browser'); }
-  else { logEvent('visibility','Page visible again'); S.lastFrame = 0; requestWake(); }
+  if (document.hidden) { S.hiddenInWindow = true; S.lastFrame = 0; logEvent('visibility','Page hidden - rendering paused by browser'); autoInterrupt('page hidden'); }
+  else { logEvent('visibility','Page visible again'); S.lastFrame = 0; requestWake(); autoInterrupt('page visible again'); }
 });
 
 // ---------- math / meshes (same helpers as render-load.html) ----------
@@ -819,7 +832,7 @@ function createGL(){
   if (!gl) return false;
   instrument(gl); return true;
 }
-cv.addEventListener('webglcontextlost', e => { e.preventDefault(); S.ctxLost = true; S.lastFrame = 0; logEvent('error','WebGL context lost'); });
+cv.addEventListener('webglcontextlost', e => { e.preventDefault(); S.ctxLost = true; S.lastFrame = 0; logEvent('error','WebGL context lost'); autoInterrupt('WebGL context lost'); });
 cv.addEventListener('webglcontextrestored', () => {
   try { initResources(); LIGHTS = genLights(); S.ctxLost = false; logEvent('error','WebGL context restored, scene rebuilt'); }
   catch (err) { logEvent('error','Re-init after context restore failed: ' + err.message); }
@@ -843,7 +856,7 @@ async function start(){
   if (!qs.get('nofs')) { try { await document.documentElement.requestFullscreen({ navigationUI:'hide' }); await new Promise(r => setTimeout(r, 450)); } catch (e) {} }
   $('start').classList.remove('on'); $('run').classList.add('on');
   sizeBuffer();
-  try { if (!createGL()) throw new Error('WebGL2 context creation failed'); S.info.load = applyLoad(gl.getParameter(gl.MAX_FRAGMENT_UNIFORM_VECTORS)); initResources(); LIGHTS = genLights(); }
+  try { if (!createGL()) throw new Error('WebGL2 context creation failed'); S.info.load = applyLoad(gl.getParameter(gl.MAX_FRAGMENT_UNIFORM_VECTORS)); AUTO = AUTO_ON ? autoInit(gl.getParameter(gl.MAX_FRAGMENT_UNIFORM_VECTORS)) : null; initResources(); LIGHTS = genLights(); }
   catch (err) { S.info.glError = err.message; showErr('GL failed: ' + err.message); $('run').classList.remove('on'); $('start').classList.add('on'); return; }
   const dbg = gl.getExtension('WEBGL_debug_renderer_info');
   const nativeW = Math.round(cssW * (window.devicePixelRatio || 1)), nativeH = Math.round(cssH * (window.devicePixelRatio || 1));
@@ -857,6 +870,7 @@ async function start(){
   $('info').textContent = S.mode + ' · buffer ' + S.info.canvasPx + ' px · DPR ' + S.info.devicePixelRatio + ' · viewport×DPR ' + S.info.viewport_times_dpr;
   S.t0 = performance.now(); S.running = true; S.lastSampleT = 0; S.lastFrame = 0; S.hiddenInWindow = document.hidden;
   logEvent('start', 'Run started: ' + fmt(S.durS) + ', budget ' + JSON.stringify(QUALITY) + ', buffer ' + S.info.canvasPx + (S.info.canvasPx !== TARGET_W + 'x' + TARGET_H ? ' (NOT the requested ' + TARGET_W + 'x' + TARGET_H + ')' : ''));
+  if (AUTO) { $('autoBar').style.display = 'block'; logEvent('auto', 'Auto-tune ON' + (AUTO.test ? ' (TEST MODE: synthetic frame times, not real data)' : '') + ': start ' + r4(AUTO.level) + 'x, window ' + AUTO.P.winS + ' s, first step ' + AUTO.P.firstStep*100 + '%, min step ' + AUTO.P.minStep*100 + '%, pass = window 1% low >= ' + AUTO.P.passLow + ' fps, settle ' + AUTO.P.settleS + ' s, hold ' + AUTO.P.holdS + ' s'); }
   if (Math.abs(nativeW - TARGET_W) > 24 || Math.abs(nativeH - TARGET_H) > 80) logEvent('buffer', 'Viewport x DPR is ' + nativeW + 'x' + nativeH + ', the buffer is forced to ' + TARGET_W + 'x' + TARGET_H + ' and is scaled by the browser to fit');
   await initBattery();
   S.battStart = { level:S.batt.level, charging:S.batt.charging };
@@ -870,17 +884,21 @@ function frame(now){
   if (S.ctxLost) { S.lastFrame = 0; return; }
   let dFrame = null; if (S.lastFrame) { dFrame = now - S.lastFrame; if (dFrame < 10000) S.frameDeltas.push(dFrame); else dFrame = null; }
   S.lastFrame = now;
+  const keyBefore = G.applied;
   C.begin();
   try { drawScene(now); } catch (err) { logEvent('error', 'Draw failed: ' + err.message); showErr('Draw failed: ' + err.message); finish('error'); return; }
   C.end();
+  if (AUTO) autoAfterFrame(dFrame, keyBefore);
   if (dFrame !== null && FX && !FX.fading) { const t = FX.goalTier; (S.tierDeltas[t] = S.tierDeltas[t] || []); if (S.tierDeltas[t].length < 300000) S.tierDeltas[t].push(dFrame); }
 }
 function tick(){
   if (!S.running) return;
   const e = elapsed(); updateFakeBatt();
   if (e - S.lastSampleT >= SAMPLE_S) takeSample(e);
+  if (AUTO) autoTick(e);
+  if (!S.running) return;
   updateOverlay(e);
-  if (e >= S.durS) finish('completed');
+  if (e >= S.durS) finish(AUTO ? 'time_cap' : 'completed');
 }
 function countsSnapshot(){
   const l = C.last, w = C.win; if (!l) return null;
@@ -916,7 +934,7 @@ function takeSample(e){
   try { onBudgetSample(s); } catch (err) { logEvent('error', 'onBudgetSample threw: ' + err.message); }
 }
 function updateOverlay(e){
-  $('oElapsed').textContent = fmt(e); $('oRemain').textContent = fmt(S.durS - e);
+  $('oElapsed').textContent = fmt(e); $('oRemain').textContent = AUTO ? autoRemain(e) : fmt(S.durS - e);
   const last = S.samples[S.samples.length-1], d = S.frameDeltas;
   const cur = d.length > 5 ? d.length / (d.reduce((a,b)=>a+b,0)/1000) : (last && last.fps_avg);
   $('oFps').textContent = cur ? cur.toFixed(1) : '–';
@@ -927,7 +945,7 @@ function updateOverlay(e){
   const sizes = l.shadow_pass_sizes.join(' ');
   const LI = S.info.load || {};
   $('counts').innerHTML = 'counted per frame / budget\n' +
-    'load    ' + LI.multiplier + 'x' + (LI.pixel_cost !== 1 ? ', pixel cost ' + LI.pixel_cost + 'x (+' + LI.pixel_extra_light_evals_per_fragment + ' light evals/px)' : '') + (LI.lights_capped ? ', lights capped at ' + LI.lights_cap : '') + '\n' +
+    'load    ' + (AUTO ? r3(AUTO.level) : LI.multiplier) + 'x' + (LI.pixel_cost !== 1 ? ', pixel cost ' + LI.pixel_cost + 'x (+' + LI.pixel_extra_light_evals_per_fragment + ' light evals/px)' : '') + (LI.lights_capped ? ', lights capped at ' + LI.lights_cap : '') + '\n' +
     'buffer  ' + gl.drawingBufferWidth + '×' + gl.drawingBufferHeight + ' (want ' + TARGET_W + '×' + TARGET_H + ')\n' +
     'draws   ' + mk(l.draws_main, q.draws) + '  (+' + l.draws_shadow + ' shadow)\n' +
     'tris    ' + mk(l.tris_geometry, q.tris) + '\n' +
@@ -953,7 +971,7 @@ function finish(reason){
   if (!S.running) return;
   const e = elapsed(); if (e - S.lastSampleT >= 1) takeSample(e);
   S.running = false; S.done = true;
-  S.events.push({ t:r1(e), type:'end', msg: reason === 'completed' ? 'Run completed' : reason === 'error' ? 'Run ended by an error' : 'Stopped early by user' });
+  S.events.push({ t:r1(e), type:'end', msg: reason === 'completed' ? 'Run completed' : reason === 'error' ? 'Run ended by an error' : reason === 'auto_done' ? 'Auto-tune finished: one level held ' + fmt(AUTO.P.holdS) + ' straight' : reason === 'floor_fail' ? 'Auto-tune ended: 60 fps not held even at the lowest load (0.25x)' : reason === 'time_cap' ? 'Auto-tune hit its time cap before a level held ' + fmt(AUTO.P.holdS) + ' (result NOT valid)' : 'Stopped early by user' });
   cancelAnimationFrame(S.raf); clearInterval(S.tick);
   if (S.wakeLock) { S.wakeLock.release().catch(()=>{}); }
   try { if (document.fullscreenElement) document.exitFullscreen(); } catch (e2) {}
@@ -991,13 +1009,13 @@ function analyse(){
     unstableCountSamples:S.samples.filter(s => s.counts && !s.counts.stable_in_window).length };
 }
 function buildSummary(){
-  const A = analyse(); S.summary = A;
+  const A = analyse(); S.summary = A; if (AUTO) A.auto_result = autoResult();
   A.budget_check = { frames_counted:C.totalFrames, frames_matching_all_budget_numbers:C.matchFrames, first_mismatch:C.firstMismatch };
   const pct = (a,b) => a && b != null ? ((b - a) / a * 100).toFixed(1) + '%' : 'n/a';
   const winTxt = A.baseWin >= 120 ? 'first 2 min' : 'first ' + fmt(A.baseWin) + ' (short run)', endTxt = A.baseWin >= 120 ? 'last 2 min' : 'last ' + fmt(A.baseWin) + ' (short run)';
   const li = C.last;
   const rows = [
-    ['Duration run', fmt(A.dur) + ' of ' + fmt(S.durS) + (S.reason === 'stopped' ? ' (stopped early)' : '')],
+    ['Duration run', AUTO ? fmt(A.dur) + ' (auto-tune, cap ' + fmt(S.durS) + ')' + (S.reason === 'stopped' ? ' (stopped early)' : '') : fmt(A.dur) + ' of ' + fmt(S.durS) + (S.reason === 'stopped' ? ' (stopped early)' : '')],
     ['Drawing buffer', S.info.canvasPx + ' (requested ' + S.info.drawingBuffer_requested + '), DPR ' + S.info.devicePixelRatio + ', viewport×DPR ' + S.info.viewport_times_dpr],
     ['Tester', S.tester.location + (S.tester.location_detail ? ' (' + S.tester.location_detail + ')' : '') + ' · apps: ' + S.tester.background_apps + (S.tester.background_apps_detail ? ' (' + S.tester.background_apps_detail + ')' : '') + ' · charging: ' + (S.tester.charging_reported ? 'yes' : 'no')],
     ['Battery source', S.batt.api],
@@ -1009,6 +1027,7 @@ function buildSummary(){
     ['FPS end (' + endTxt + ')', A.fpsEnd == null ? 'n/a' : A.fpsEnd.toFixed(1) + ' (' + pct(A.fpsStart, A.fpsEnd) + ')'],
     ['Throttling set in', A.throttleAt == null ? 'Not detected' : 'at ' + fmt(A.throttleAt) + ' elapsed'],
     ['Load multiplier', loadLine()],
+    ...(AUTO ? autoRows() : []),
     ['Budget counted (last frame)', li ? nf(li.draws_main) + ' draws · ' + nf(li.tris_geometry) + ' tris (+' + nf(li.tris_particle_quads) + ' particle quad tris) · ' + li.lights_active + ' lights · ' + li.shadow_passes + ' shadow passes @ ' + li.shadow_pass_sizes.join(' ') + ' · ' + nf(li.particles_live) + ' particles' : 'no frames'],
     ['Frames matching budget', nf(C.matchFrames) + ' of ' + nf(C.totalFrames) + (C.matchFrames === C.totalFrames && C.totalFrames ? ' (all)' : ' (MISMATCH, see export)')],
     ['Samples', S.samples.length + ' every ' + SAMPLE_S + ' s' + (A.pausedSamples ? ' · ' + A.pausedSamples + ' paused/hidden (excluded from FPS stats)' : '') + (A.noFrameSamples ? ' · ' + A.noFrameSamples + ' with under 3 frames (excluded)' : '')]
@@ -1016,7 +1035,8 @@ function buildSummary(){
   $('sumTable').innerHTML = rows.map(r => '<tr><td>' + r[0] + '</td><td>' + r[1] + '</td></tr>').join('') +
     '<tr><td colspan="2" style="color:#9fb2c3;font-size:.85rem">Throttling = first time the ' + fmt(A.rollWin) + ' rolling FPS drops 15% or more below the ' + winTxt + ' baseline and stays there for ' + fmt(A.rollWin) + ' (or to the end). <b>Thermal state is inferred from FPS, not measured</b> — a web page cannot read device temperature.' +
     (A.chargingChanged ? '<br><span class="flag">Charging state changed during the run — battery figures are not a clean reading.</span>' : '') + '</td></tr>';
-  const fl = S.events.filter(e => ['flag','charging','visibility','error','wakelock','battery','quality','buffer'].includes(e.type));
+  const fl = S.events.filter(e => ['flag','charging','visibility','error','wakelock','battery','quality','buffer','auto'].includes(e.type));
+  $('autoLog').innerHTML = AUTO ? autoLogHtml() : '';
   $('flagList').innerHTML = (S.flags.length ? '<p class="note" style="font-size:.85rem">Battery marks (20% / 10%) are <b>draft marks (team note M-750099), not proven limits</b>.</p>' : '<p class="note">No battery marks hit.</p>') +
     fl.map(e => '<div class="ev ' + (e.type === 'flag' || e.type === 'charging' ? 'flag' : '') + '">[' + fmt(e.t) + '] ' + (e.type === 'flag' ? '⚑ DRAFT MARK: ' : '') + e.msg + '</div>').join('');
   drawChart(A); $('sumText').value = textSummary(A, winTxt, endTxt);
@@ -1024,9 +1044,10 @@ function buildSummary(){
 function textSummary(A, winTxt, endTxt){
   const L = [], li = C.last;
   L.push('S24 budget-scene stress test — ' + new Date().toLocaleString());
-  L.push('Run: ' + fmt(A.dur) + ' of ' + fmt(S.durS) + (S.reason === 'stopped' ? ' (stopped early)' : '') + ', ' + S.mode + ', buffer ' + S.info.canvasPx);
+  L.push('Run: ' + fmt(A.dur) + (AUTO ? ' (auto-tune, cap ' : ' of ') + fmt(S.durS) + (AUTO ? ')' : '') + (S.reason === 'stopped' ? ' (stopped early)' : '') + ', ' + S.mode + ', buffer ' + S.info.canvasPx);
   L.push('Tester: ' + S.tester.location + ', apps ' + S.tester.background_apps + ', charging ' + (S.tester.charging_reported ? 'yes' : 'no'));
   L.push('Load: ' + loadLine());
+  if (AUTO) autoTextLines().forEach(x => L.push(x));
   L.push('Budget counted: ' + (li ? li.draws_main + ' draws, ' + li.tris_geometry + ' tris, ' + li.lights_active + ' lights, ' + li.shadow_passes + ' shadow passes (' + li.shadow_pass_sizes.join(' ') + '), ' + li.particles_live + ' particles' : 'none') + '; ' + C.matchFrames + '/' + C.totalFrames + ' frames matched');
   L.push('Battery: ' + (A.bS == null ? 'Battery API not available' : (A.bS*100).toFixed(0) + '% -> ' + (A.bE*100).toFixed(0) + '%, drop ' + A.drop.toFixed(1) + ' pts' + (A.dur >= 60 ? ' (' + A.perHour.toFixed(1) + ' %/h)' : '')) + ' [' + S.batt.api + ']');
   L.push('FPS avg ' + (A.fpsOverall == null ? 'n/a' : A.fpsOverall.toFixed(1)) + ' | ' + winTxt + ': ' + (A.fpsStart == null ? 'n/a' : A.fpsStart.toFixed(1)) + ' | ' + endTxt + ': ' + (A.fpsEnd == null ? 'n/a' : A.fpsEnd.toFixed(1)));
@@ -1056,6 +1077,156 @@ function drawChart(A){
   S.flags.forEach(f => { ctx.fillStyle = '#ffb347'; ctx.fillRect(X(f.t) - 1*dpr, padT, 2*dpr, ph); });
 }
 
+// ---------- AUTO-TUNE (?auto=1, see auto-tune.md) ----------
+// Finds the highest load that holds 60 fps, then proves it. Everything here is inert unless AUTO is non-null, which only happens with ?auto=1.
+//  * Load level L is a multiplier (0.25-4). Steps are MULTIPLICATIVE: up = L x (1+s), down = L / (1+s), so an up then a down at the same step returns exactly to L.
+//  * Every WIN_S seconds the window is graded: 1% low >= 58 fps = held 60 -> step up, else step down. Step starts at 10% and halves on every direction reversal (min 2.5%).
+//  * A step that would leave 0.25-4 changes nothing, is logged as clamped, and counts as a reversal (so the step still shrinks and the run can finish).
+//  * SETTLED = step is at 2.5% and the last N windows (N = settle time / window, 3 by default) all sit within one 2.5% step of each other (the load is bouncing
+//    between one passing and one failing level, it is not climbing or falling). Settled level = the highest passing level among those windows.
+//  * HOLD: the page moves to the settled level and keeps grading windows. A passing window changes nothing. A failing window backs off one 2.5% step, logs a hold
+//    restart, and the 20-minute clock starts again at the new level. It never steps up during the hold. Done = one level held HOLD_S straight.
+//  * Frames around a load change (the rebuild, new shader programs, first draws) are not graded: skipFrames frames are dropped and the window clock starts after.
+const r2 = x => Math.round(x*100)/100, r3 = x => Math.round(x*1000)/1000, r4 = x => Math.round(x*10000)/10000;
+function autoInit(maxFrag){
+  const P = AUTO_P, A = { P, maxFrag, test:null, startLevel:LOAD.multiplier, level:LOAD.multiplier, step:P.firstStep, lastDir:0, phase:'tuning', win:{ t0:null, d:[] }, skip:P.skipFrames, skipped:0,
+    windows:[], hist:[], adjustments:[], settled:null, holdStartT:null, firstHoldT:null, holdAttempts:[], restarts:[], interruptions:0, heldLevel:null, heldAt:null, finish:null, capLogged:false, discarded:0 };
+  if (AUTO_TEST) { const thr = (qs.get('thr') || '').split(',').filter(Boolean).map(x => x.split(':').map(Number)).filter(x => x.length === 2 && isFinite(x[0]) && isFinite(x[1])).sort((a,b) => a[0]-b[0]);
+    const c = parseFloat(qs.get('ceil')); A.test = { ceil:isFinite(c) ? c : 1.3, thr, acc:0, n:0, last:performance.now(), fed:0 }; }
+  return A;
+}
+function autoTargets(level){ return loadTargets(level, AUTO.maxFrag); }
+function autoApply(level){ // change the live load. syncQuality() rebuilds on the next frame, only what changed (draw plan, light program).
+  const A = AUTO, t = autoTargets(level);
+  A.level = level; LOAD.multiplier = level; QUALITY.draws = t.draws; QUALITY.tris = t.tris; QUALITY.lights = t.lights; QUALITY.particles = t.particles; // shadow tier untouched
+  if (t.lights_capped && !A.capLogged) { A.capLogged = true; logEvent('load', 'Lights capped at ' + t.lights_cap + ' (wanted ' + t.lights_requested + ') by MAX_FRAGMENT_UNIFORM_VECTORS=' + A.maxFrag); }
+  A.win = { t0:null, d:[] }; A.skip = A.P.skipFrames; return t;
+}
+function autoStats(d){ const n = d.length; if (n < 3) return null; let sum = 0; for (const x of d) sum += x; const s = d.slice().sort((a,b) => b-a), k = Math.max(1, Math.floor(n*0.01)); let t = 0; for (let i = 0; i < k; i++) t += s[i];
+  return { n, avg:n / (sum/1000), low:1000 / (t/k) }; }
+function autoStartWin(){ const A = AUTO, w = A.win; if (w.t0 != null) return; w.t0 = elapsed();
+  if (A.phase === 'settled') A.phase = 'holding';
+  if (A.phase === 'holding' && A.holdStartT == null) { A.holdStartT = w.t0; if (A.firstHoldT == null) A.firstHoldT = w.t0; A.holdAttempts.push({ level:r4(A.level), start_s:r1(w.t0), end_s:null, held_s:null, windows:0, outcome:'in progress' }); } }
+function autoFeed(d){ const A = AUTO; if (A.skip > 0) { A.skip--; A.skipped++; return; } autoStartWin(); A.win.d.push(d); }
+function autoAfterFrame(dFrame, keyBefore){ const A = AUTO;
+  if (dFrame !== null) { if (A.test) { if (A.skip > 0) { A.skip--; A.skipped++; } } else autoFeed(dFrame); }
+  if (G.applied !== keyBefore) A.skip = A.P.skipFrames; } // the scene was rebuilt in this frame: drop this frame's successors (the rebuild cost shows up in the next delta)
+function autoInterrupt(why){ const A = AUTO; if (!A || A.phase === 'done' || !S.running) return;
+  A.win = { t0:null, d:[] }; A.skip = A.P.skipFrames; A.hist = [];
+  if (A.phase === 'holding' && A.holdStartT != null) { const att = A.holdAttempts[A.holdAttempts.length-1], e = elapsed(); att.end_s = r1(e); att.held_s = r1(e - A.holdStartT); att.outcome = 'interrupted (' + why + '): clock restarts at the same level';
+    A.holdStartT = null; A.interruptions++; logEvent('auto', 'Hold clock restarted at the same level (' + why + ')'); }
+  else logEvent('auto', 'Window discarded (' + why + ')'); }
+function autoMove(e, rec, nl, kind, why, st){
+  const A = AUTO, old = A.level, t = autoApply(nl); rec.action = kind;
+  const adj = { t_s:r1(e), old_load:r4(old), new_load:r4(nl), kind, reason:why, window_avg_fps:r1(st.avg), window_1pct_low_fps:r1(st.low), step_pct:r2(A.step*100), targets:{ draws:t.draws, tris:t.tris, lights:t.lights, particles:t.particles } };
+  A.adjustments.push(adj); logEvent('auto', fmt(e) + ' load ' + r4(old) + 'x -> ' + r4(nl) + 'x (' + kind + '; window avg ' + r1(st.avg) + ' fps, 1% low ' + r1(st.low) + ', step ' + r2(A.step*100) + '%)'); return adj; }
+function autoGrade(e){
+  const A = AUTO, P = A.P, w = A.win; A.win = { t0:null, d:[] };
+  const st = autoStats(w.d); if (!st) { A.discarded++; logEvent('auto', 'Window ending ' + fmt(e) + ' discarded (under 3 frames)'); return; }
+  const pass = st.low >= P.passLow, lvl = A.level;
+  const rec = { n:A.windows.length + 1, t_start_s:r1(w.t0), t_end_s:r1(e), level:r4(lvl), step_pct_before:r2(A.step*100), phase:A.phase, frames:st.n, avg_fps:r1(st.avg), low_1pct_fps:r1(st.low), held_60:pass, action:'' };
+  A.windows.push(rec);
+  if (A.phase === 'holding') return autoGradeHold(e, rec, st, pass, w);
+  // ---- tuning ----
+  const dir = pass ? 1 : -1; if (A.lastDir !== 0 && dir !== A.lastDir) A.step = Math.max(P.minStep, A.step / 2); A.lastDir = dir;
+  A.hist.push({ lv:lvl, pass });
+  const N = Math.max(1, Math.ceil(P.settleS / P.winS - 1e-9));
+  if (A.step <= P.minStep * (1 + 1e-9) && A.hist.length >= N) {
+    const last = A.hist.slice(-N), hi = Math.max(...last.map(x => x.lv)), lo = Math.min(...last.map(x => x.lv));
+    if (hi / lo <= (1 + P.minStep) * (1 + 1e-9)) {
+      const passed = last.filter(x => x.pass).map(x => x.lv);
+      if (passed.length) {
+        const sl = Math.max(...passed); A.settled = { level:r4(sl), at_s:r1(e), windows_used:N, band:[r4(lo), r4(hi)], level_when_settled:r4(lvl) }; A.phase = 'settled'; A.holdStartT = null;
+        logEvent('auto', 'SETTLED at ' + r4(sl) + 'x (' + fmt(e) + '); the last ' + N + ' windows stayed within ' + r4(lo) + 'x - ' + r4(hi) + 'x. Hold starts.');
+        if (Math.abs(sl - lvl) > 1e-12) autoMove(e, rec, sl, 'settle', 'settled: hold the highest passing level of the last ' + N + ' windows', st); else rec.action = 'settled (level unchanged)';
+        return;
+      }
+      if (lvl <= LOAD_MIN * (1 + 1e-9)) { rec.action = 'fail at floor'; A.finish = 'floor_fail'; A.phase = 'done'; logEvent('auto', 'No window held 60 fps even at ' + LOAD_MIN + 'x: auto-tune cannot settle'); return; }
+    }
+  }
+  let nl = pass ? lvl * (1 + A.step) : lvl / (1 + A.step); nl = Math.min(LOAD_MAX, Math.max(LOAD_MIN, nl));
+  if (Math.abs(nl - lvl) < 1e-12) { A.step = Math.max(P.minStep, A.step / 2); rec.action = 'clamped at ' + (pass ? LOAD_MAX : LOAD_MIN) + 'x (no change, counts as a reversal)'; logEvent('auto', fmt(e) + ' clamped at ' + r4(lvl) + 'x; step now ' + r2(A.step*100) + '%'); return; }
+  autoMove(e, rec, nl, pass ? 'up' : 'down', pass ? 'window held 60 fps (1% low >= ' + P.passLow + ')' : 'window missed 60 fps (1% low < ' + P.passLow + ')', st);
+}
+function autoGradeHold(e, rec, st, pass, w){
+  const A = AUTO, P = A.P, att = A.holdAttempts[A.holdAttempts.length-1], lvl = A.level; att.windows++;
+  if (pass) {
+    rec.action = 'hold: pass';
+    if (e - A.holdStartT >= P.holdS) { att.end_s = r1(e); att.held_s = r1(e - A.holdStartT); att.outcome = 'complete'; A.heldLevel = lvl; A.heldAt = r1(e); A.phase = 'done'; A.finish = 'auto_done'; rec.action = 'hold complete';
+      logEvent('auto', 'HOLD COMPLETE: ' + r4(lvl) + 'x held ' + fmt(e - A.holdStartT) + ' straight (' + fmt(e) + ' since start)'); }
+    return;
+  }
+  const nl = Math.max(LOAD_MIN, lvl / (1 + P.minStep));
+  att.end_s = r1(e); att.held_s = r1(e - A.holdStartT);
+  if (Math.abs(nl - lvl) < 1e-12) { att.outcome = 'failed at floor'; rec.action = 'hold fail at floor'; A.finish = 'floor_fail'; A.phase = 'done'; logEvent('auto', 'Hold window failed at the lowest load ' + LOAD_MIN + 'x: no valid result'); return; }
+  att.outcome = 'restarted: window missed 60 fps';
+  const adj = autoMove(e, rec, nl, 'hold-backoff', 'hold window missed 60 fps (1% low < ' + P.passLow + '): back off one ' + r2(P.minStep*100) + '% step and restart the hold clock', st);
+  const rs = { restart_no:A.restarts.length + 1, t_s:r1(e), window_avg_fps:r1(st.avg), window_1pct_low_fps:r1(st.low), old_load:adj.old_load, new_load:adj.new_load, held_before_restart_s:att.held_s };
+  A.restarts.push(rs); A.holdStartT = null; logEvent('auto', 'HOLD RESTART #' + rs.restart_no + ' at ' + fmt(e) + ': level ' + rs.old_load + 'x -> ' + rs.new_load + 'x, window avg ' + rs.window_avg_fps + ' fps, 1% low ' + rs.window_1pct_low_fps + '; the ' + fmt(P.holdS) + ' clock starts over');
+}
+function autoTestModel(level){ const T = AUTO.test; if (typeof window.__autotestModel === 'function') return window.__autotestModel(level, elapsed(), T);
+  if (level <= T.ceil + 1e-9) return { avg:60, low:59.4 }; const avg = Math.max(5, 60 * T.ceil / level); return { avg, low:avg * 0.9 }; }
+function autoTestFeed(){ // TEST ONLY (?auto=1&autotest=1): replaces real frame times with a model whose fps falls once the load passes a ceiling
+  const A = AUTO, T = A.test, now = performance.now();
+  if (A.skip > 0 || G.applied !== qKey()) { T.last = now; return; }
+  const first = A.win.t0 == null, dt = first ? 0.25 : Math.min(5, (now - T.last) / 1000); T.last = now;
+  if (A.phase === 'holding' && A.firstHoldT != null) { const th = elapsed() - A.firstHoldT; while (T.thr.length && T.thr[0][0] <= th) { T.ceil = T.thr.shift()[1]; logEvent('auto', 'TEST: simulated throttle, ceiling is now ' + T.ceil + 'x'); } }
+  autoStartWin(); const m = autoTestModel(A.level); T.acc += m.avg * dt; const k = Math.floor(T.acc); T.acc -= k;
+  const slow = 1000 / m.low, base = Math.max(0.5, (100000 / m.avg - slow) / 99);
+  for (let i = 0; i < k; i++) { T.n++; A.win.d.push(T.n % 100 === 0 ? slow : base); T.fed++; }
+}
+function autoTick(e){
+  const A = AUTO; if (A.phase === 'done' && !A.finish) return;
+  if (!A.finish) { if (A.test) autoTestFeed(); if (A.win.t0 != null && e - A.win.t0 >= A.P.winS) autoGrade(e); }
+  autoBarUpdate(e);
+  if (A.finish) finish(A.finish);
+}
+function autoRemain(e){ const A = AUTO; return A.phase === 'holding' && A.holdStartT != null ? fmt(Math.max(0, A.P.holdS - (e - A.holdStartT))) : (A.phase === 'done' ? '0:00' : 'tuning'); }
+function autoBarUpdate(e){ const A = AUTO, w = A.win;
+  $('autoBar').textContent = 'AUTO ' + (A.test ? '(TEST) ' : '') + A.phase.toUpperCase() + ' · load ' + r3(A.level) + 'x · step ' + r2(A.step*100) + '% · window ' + (w.t0 == null ? 'waiting' : Math.min(A.P.winS, Math.round(e - w.t0)) + '/' + A.P.winS + ' s') +
+    (A.phase === 'holding' && A.holdStartT != null ? ' · hold ' + fmt(e - A.holdStartT) + '/' + fmt(A.P.holdS) : '') + (A.settled ? ' · settled ' + A.settled.level + 'x' : '') + ' · restarts ' + A.restarts.length + ' · adjustments ' + A.adjustments.length; }
+function autoResult(){
+  const A = AUTO, valid = A.heldLevel != null, total = S.actualS != null ? S.actualS : (S.running ? elapsed() : 0);
+  const why = valid ? 'ok' : !S.done ? 'in progress' : S.reason === 'stopped' ? 'run stopped early before any level held ' + fmt(A.P.holdS) + ' straight' : S.reason === 'time_cap' ? 'time cap reached before any level held ' + fmt(A.P.holdS) + ' straight' :
+    S.reason === 'floor_fail' ? '60 fps not held even at ' + LOAD_MIN + 'x' : 'run ended (' + S.reason + ') before any level held ' + fmt(A.P.holdS) + ' straight';
+  return { valid, status:valid ? 'valid' : (S.done ? 'not valid' : 'in progress'), why, final_held_level:valid ? r4(A.heldLevel) : null, hold_restarts:A.restarts.length, total_run_s:r1(total),
+    hold_completed_at_s:A.heldAt, held_for_s:valid ? A.P.holdS : null, first_settled_level:A.settled ? A.settled.level : null, first_settled_at_s:A.settled ? A.settled.at_s : null,
+    level_when_stopped:r4(A.level), end_reason:S.reason || null, test_mode:!!A.test }; }
+function autoExport(){
+  const A = AUTO, P = A.P;
+  return { enabled:true, test_mode:A.test ? 'SYNTHETIC frame times (?autotest=1), not real data' : false,
+    params:{ window_s:P.winS, pass_rule:'window 1% low fps >= ' + P.passLow + ' (1% low = mean of the worst 1% of frame times, at least 1 frame, as fps)', first_step_pct:P.firstStep*100, min_step_pct:P.minStep*100,
+      step_rule:'multiplicative: up = load x (1+step), down = load / (1+step); halve the step on every direction reversal; a clamped step counts as a reversal',
+      settle_rule:'step at min AND the last ' + Math.max(1, Math.ceil(P.settleS / P.winS - 1e-9)) + ' windows (' + P.settleS + ' s) all within one min step of each other; settled level = highest passing level among them',
+      hold_rule:'hold ' + P.holdS + ' s at ONE level; a failing hold window backs off one min step and restarts the hold clock; never steps up during the hold',
+      settle_s:P.settleS, hold_s:P.holdS, start_level:A.startLevel, start_source:LOAD.source, load_range:[LOAD_MIN, LOAD_MAX], rebuild_frames_skipped_after_each_change:P.skipFrames, lights_cap:autoTargets(A.level).lights_cap },
+    phase:A.phase, current_level:r4(A.level), current_step_pct:r2(A.step*100),
+    result:autoResult(), settled:A.settled, hold_restarts:A.restarts.length, hold_restart_log:A.restarts, hold_attempts:A.holdAttempts, hold_interruptions:A.interruptions,
+    adjustments:A.adjustments, windows:A.windows, windows_discarded:A.discarded, frames_skipped_for_rebuilds:A.skipped, synthetic_frames_fed:A.test ? A.test.fed : null }; }
+function autoRows(){ const A = AUTO, R = autoResult(); return [
+  ['Auto-tune result', (A.test ? 'SIMULATED (autotest). ' : '') + (R.valid ? 'VALID: ' + R.final_held_level + 'x held ' + fmt(A.P.holdS) + ' straight' : (R.status === 'in progress' ? 'in progress' : 'NOT VALID: ' + R.why))],
+  ['Final held level', R.final_held_level == null ? 'none (no level held ' + fmt(A.P.holdS) + ' straight)' : R.final_held_level + 'x (completed at ' + fmt(R.hold_completed_at_s) + ')'],
+  ['Hold restarts', String(R.hold_restarts)],
+  ['Total run time', fmt(R.total_run_s)],
+  ['First settled level', A.settled ? A.settled.level + 'x at ' + fmt(A.settled.at_s) : 'never settled'],
+  ['Adjustments', A.adjustments.length + ' (log below)'],
+  ['FPS rows above', 'In auto mode the load changes during the run, so the start/end/throttling rows compare different loads. Use the auto-tune rows.'] ]; }
+function autoLogHtml(){ const A = AUTO, R = autoResult(), td = x => '<td style="padding:4px 6px;border-bottom:1px solid #22313f">' + x + '</td>';
+  let h = '<h2>Auto-tune adjustment log</h2><p class="note" style="font-size:.85rem">Step = ' + A.P.firstStep*100 + '% first, halved on each reversal, min ' + A.P.minStep*100 + '%. Window = ' + A.P.winS + ' s. Held = window 1% low &ge; ' + A.P.passLow + ' fps.</p>' +
+    '<table class="sum" style="font-size:.85rem"><tr><td>time</td><td>old &rarr; new</td><td>avg fps</td><td>1% low</td><td>why</td></tr>' +
+    (A.adjustments.length ? A.adjustments.map(a => '<tr>' + td(fmt(a.t_s)) + td(a.old_load + ' &rarr; ' + a.new_load) + td(a.window_avg_fps) + td(a.window_1pct_low_fps) + td(a.kind + ' (step ' + a.step_pct + '%)') + '</tr>').join('') : '<tr><td colspan="5">no adjustments</td></tr>') + '</table>';
+  h += '<p class="note" style="font-size:.9rem">' + (A.settled ? 'Settled at <b>' + A.settled.level + 'x</b> at ' + fmt(A.settled.at_s) + '. ' : 'Never settled. ') +
+    (R.valid ? 'Final held level <b>' + R.final_held_level + 'x</b>, ' + R.hold_restarts + ' hold restart(s), total run time ' + fmt(R.total_run_s) + '.' : '<b>Result NOT valid</b> (' + R.why + '). No held level is reported.') + '</p>';
+  if (A.restarts.length) h += '<p class="note" style="font-size:.85rem">Hold restarts: ' + A.restarts.map(r => '#' + r.restart_no + ' at ' + fmt(r.t_s) + ' (' + r.old_load + 'x &rarr; ' + r.new_load + 'x, avg ' + r.window_avg_fps + ' fps, 1% low ' + r.window_1pct_low_fps + ')').join('; ') + '</p>';
+  return h; }
+function autoTextLines(){ const A = AUTO, R = autoResult(), L = [];
+  L.push('AUTO-TUNE' + (A.test ? ' (SIMULATED, ?autotest: synthetic frame times)' : '') + ': ' + (R.valid ? 'VALID, final held level ' + R.final_held_level + 'x held ' + fmt(A.P.holdS) + ' straight' : 'NOT VALID (' + R.why + '), no held level reported') + '; hold restarts ' + R.hold_restarts + '; total run time ' + fmt(R.total_run_s));
+  L.push('Auto-tune settled: ' + (A.settled ? A.settled.level + 'x at ' + fmt(A.settled.at_s) : 'never') + '; window ' + A.P.winS + ' s, held = 1% low >= ' + A.P.passLow + ' fps, step ' + A.P.firstStep*100 + '% halving to ' + A.P.minStep*100 + '% (multiplicative)');
+  L.push('Auto-tune adjustments (time | old -> new | window avg fps | 1% low | why):');
+  A.adjustments.forEach(a => L.push('  ' + fmt(a.t_s) + ' | ' + a.old_load + ' -> ' + a.new_load + ' | ' + a.window_avg_fps + ' | ' + a.window_1pct_low_fps + ' | ' + a.kind + ', step ' + a.step_pct + '%'));
+  A.restarts.forEach(r => L.push('  HOLD RESTART #' + r.restart_no + ' at ' + fmt(r.t_s) + ': ' + r.old_load + ' -> ' + r.new_load + ', avg ' + r.window_avg_fps + ' fps, 1% low ' + r.window_1pct_low_fps));
+  return L; }
+
 // ---------- export + autosave ----------
 function loadLine(){ const LI = S.info.load; if (!LI) return 'not applied';
   return LI.multiplier + 'x (' + LI.source + ') -> targets ' + nf(LI.targets.draws) + ' draws, ' + nf(LI.targets.tris) + ' tris, ' + LI.targets.lights + ' lights' + (LI.lights_capped ? ' (capped from ' + LI.lights_requested + ')' : '') + ', ' + nf(LI.targets.particles) + ' particles; shadow maps by tier; extra pixel cost ' + LI.pixel_cost + 'x' + (LI.test_q_override ? '; TEST ?q override ' + LI.test_q_override : ''); }
@@ -1067,9 +1238,9 @@ function json(partial){
       definitions:'draws = every draw call in the camera pass (ground 1 + instanced 1 + individual + particles 1). tris_geometry = triangles submitted by non-particle camera-pass draws (ground 2 + instanced + individual). Particle quad triangles (2 per particle) and shadow-pass draws/triangles are counted separately. Shadow casters = the instanced spheres only. All counts are measured by wrapping the GL draw calls each frame.',
       plan:G && G.plan ? { instanced_spheres:G.plan.K, individual_draws:G.plan.I, individual_by_type:{ sphere768:G.plan.counts[0], torus768:G.plan.counts[1], cube12:G.plan.counts[2], cone32:G.plan.counts[3], quad2:G.plan.counts[4] } } : null,
       shadow_texture_allocations:C.alloc.slice(0,8), check:{ frames_counted:C.totalFrames, frames_matching_all_budget_numbers:C.matchFrames, first_mismatch:C.firstMismatch } },
-    summary:S.summary, flags:S.flags, events:S.events, samples:S.samples }, null, 2);
+    summary:S.summary, flags:S.flags, events:S.events, samples:S.samples, ...(AUTO ? { auto:autoExport() } : {}) }, null, 2);
 }
-window.__stress.fx = () => FX; window.__stress.json = json; window.__stress.Q = QUALITY; window.__stress.C = C; window.__stress.hook = () => onBudgetSample;
+window.__stress.fx = () => FX; window.__stress.json = json; window.__stress.Q = QUALITY; window.__stress.C = C; window.__stress.hook = () => onBudgetSample; window.__stress.auto = () => AUTO;
 const AUTOSAVE_KEY = 'slimetrail.budgetscene.autosave';
 function autosave(final){ try { localStorage.setItem(AUTOSAVE_KEY, JSON.stringify({ final:!!final, savedAt:new Date().toISOString(), json:json(!final) })); } catch (e) {} }
 function dl(name, text, type){ const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name;
