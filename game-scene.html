@@ -1,0 +1,1845 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>S24 Game Scene Benchmark (one tap, 10 min)</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { --bg:#0b1118; --panel:#14202c; --ink:#e6eef5; --dim:#9fb2c3; --acc:#4fc3a1; --warn:#ffb347; --bad:#ff5d5d; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--ink);
+    font:17px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  .screen { display:none; min-height:100%; padding:20px 16px 70px; max-width:640px; margin:0 auto; }
+  .screen.on { display:block; }
+  h1 { font-size:1.45rem; margin:6px 0 10px; }
+  h2 { font-size:1.15rem; margin:22px 0 8px; }
+  p.note { color:var(--dim); margin:6px 0 14px; }
+  .group { background:var(--panel); border-radius:14px; padding:14px; margin:12px 0; }
+  .group label.t { display:block; font-weight:600; margin-bottom:8px; }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; }
+  .chip { min-width:64px; min-height:52px; padding:10px 14px; border-radius:12px; border:2px solid #2b3d4f;
+    background:#0f1922; color:var(--ink); font-size:1rem; }
+  .chip.sel { border-color:var(--acc); background:#16342c; }
+  input[type=number] { min-height:52px; width:120px; font-size:1.05rem; padding:8px 10px; border-radius:12px;
+    border:2px solid #2b3d4f; background:#0f1922; color:var(--ink); }
+  button.big { width:100%; min-height:72px; font-size:1.35rem; font-weight:700; border:0; border-radius:16px;
+    background:var(--acc); color:#06231b; margin-top:16px; }
+  button.mid { min-height:56px; padding:10px 16px; font-size:1.05rem; border-radius:12px; border:0;
+    background:#26394b; color:var(--ink); margin:6px 6px 6px 0; }
+  footer { position:fixed; left:0; right:0; bottom:0; text-align:center; font-size:.8rem; color:var(--dim);
+    padding:8px; background:rgba(11,17,24,.85); z-index:20; }
+  #run { padding:0; max-width:none; }
+  #gl { position:fixed; inset:0; width:100vw; height:100vh; display:block; background:#000; }
+  #overlay { position:fixed; left:8px; right:8px; top:max(8px, env(safe-area-inset-top)); z-index:10;
+    background:rgba(8,14,20,.78); border-radius:14px; padding:10px 12px; }
+  #overlay .row { display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+  #overlay .k { color:var(--dim); font-size:.8rem; display:block; }
+  #overlay .v { font-size:1.25rem; font-weight:700; font-variant-numeric:tabular-nums; }
+  #fpsGraph { width:100%; height:64px; display:block; margin-top:8px; background:rgba(0,0,0,.35); border-radius:8px; }
+  #stopBtn { position:fixed; left:16px; right:16px; bottom:48px; z-index:10; min-height:64px; font-size:1.2rem;
+    font-weight:700; border:0; border-radius:16px; background:var(--bad); color:#fff; }
+  #lowWarn { display:none; position:fixed; left:16px; right:16px; top:45%; z-index:15; text-align:center;
+    background:rgba(120,10,10,.92); color:#fff; font-weight:700; font-size:1.2rem; padding:16px; border-radius:14px; }
+  #info { font-size:.8rem; color:var(--dim); margin-top:6px; }
+  table.sum { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  table.sum td { padding:7px 4px; border-bottom:1px solid #22313f; vertical-align:top; }
+  table.sum td:first-child { color:var(--dim); width:46%; }
+  #chart { width:100%; height:260px; display:block; background:#0f1922; border-radius:12px; }
+  .flag { color:var(--warn); }
+  .ev { font-size:.9rem; margin:4px 0; }
+  body.sum footer { position:static; }
+  textarea { width:100%; min-height:150px; background:#0f1922; color:var(--ink); border:1px solid #2b3d4f;
+    border-radius:10px; font:13px/1.4 ui-monospace,monospace; padding:8px; }
+
+  #gl { object-fit:contain; }
+  #counts { font:12px/1.35 ui-monospace,monospace; color:#cfe3f3; margin-top:6px; white-space:pre; overflow:hidden; }
+  #counts .bad { color:#ff8f8f; font-weight:700; }
+  #counts .ok { color:#7ee0bf; }
+  .chip.sel.warnsel { border-color:var(--warn); }
+  input[type=text] { min-height:52px; width:100%; font-size:1.05rem; padding:8px 10px; border-radius:12px;
+    border:2px solid #2b3d4f; background:#0f1922; color:var(--ink); margin-top:8px; }
+  #recover { display:none; }
+  #errBox { display:none; background:#4a1020; border:1px solid #c2304f; border-radius:10px; padding:10px; margin:10px 0; font-size:.85rem; white-space:pre-wrap; }
+  #needInfo { color:var(--warn); min-height:1.4em; margin-top:8px; }
+  #benchWarn { color:var(--warn); font-weight:700; min-height:1.2em; margin:8px 0; }
+  details#moreOpts summary { min-height:52px; padding:14px 4px; color:var(--dim); cursor:pointer; }
+  #benchSum table.sum td:first-child { width:38%; }
+</style>
+</head>
+<body>
+
+<section id="start" class="screen on">
+  <h1>S24 Game Scene Benchmark</h1>
+  <p class="note" id="benchNote">One tap runs everything, about <b>10 minutes</b> (hard stop at 10:00): five 45-second sweeps (draw calls, triangles, lights, see-through layers, particles, one at a time), then the full game scene with game-logic load, stepping down from 1x to the highest load that holds 60 fps, then a 3-minute hold there. <b>One result file is saved to Downloads</b> at the end. Run it unplugged. Nothing leaves the phone. All art is STAND-IN.</p>
+  <div id="benchWarn"></div>
+  <button class="big" id="startBtn">Start the 10-minute test</button>
+  <p class="note" id="classicNote" style="display:none">One combined scene, all at once, for <b id="durTxt">20:00</b>: <b id="nDraws">5,000</b> draw calls, <b id="nTris">4,000,000</b> triangles, <b id="nLights">16</b> lights, <b id="nShadow">two 2048×2048</b> shadow maps and <b id="nParts">200,000</b> particles<span id="loadNote"></span>, at a full <b>1080×2340</b> drawing buffer. No automatic quality step-down. Logs every 5 s. Nothing leaves the phone.</p>
+
+  <div id="errBox"></div>
+  <div class="group" id="recover">
+    <div id="recoverTxt"></div>
+    <button class="mid" id="recoverBtn">Download saved partial results</button>
+  </div>
+
+  <details id="moreOpts"><summary>Optional: tester notes and classic-mode settings</summary>
+
+  <div class="group">
+    <label class="t">Location of the phone</label>
+    <div class="chips" id="locChips">
+      <button class="chip" data-v="indoors">Indoors</button><button class="chip" data-v="outdoors">Outdoors</button>
+      <button class="chip" data-v="in a car">In a car</button><button class="chip" data-v="other">Other</button>
+    </div>
+    <input type="text" id="locDetail" placeholder="Details (room, sun or shade, case on or off, room temperature)" autocomplete="off">
+  </div>
+
+  <div class="group">
+    <label class="t">Background apps</label>
+    <div class="chips" id="appChips">
+      <button class="chip" data-v="none">None open</button><button class="chip" data-v="some">Some open</button>
+    </div>
+    <input type="text" id="appDetail" placeholder="Which apps are running or in recents?" autocomplete="off">
+  </div>
+
+  <div class="group">
+    <label class="t">Is the phone charging?</label>
+    <div class="chips" id="chgChips">
+      <button class="chip" data-v="yes">Charging</button><button class="chip" data-v="no">Not charging</button>
+    </div>
+    <div id="chgNote" class="note" style="font-size:.85rem;margin:8px 0 0">Checking the Battery API…</div>
+  </div>
+
+  <div class="group">
+    <label class="t">Load multiplier (1x = the full provisional budget)</label>
+    <div class="chips" id="loadChips"></div>
+    <label class="t" style="margin-top:10px">Extra per-pixel shading (separate; 1x = none added)</label>
+    <div class="chips" id="pixChips"></div>
+    <div class="note" style="font-size:.85rem;margin:8px 0 0">Load scales draw calls, triangles, particles and lights together. Shadow maps follow the shadow tier, not the load. Details in load-multiplier.md.</div>
+  </div>
+
+  <div class="group">
+    <label class="t">Shadow tier (forced for the whole run; no automatic switching exists)</label>
+    <div class="chips" id="tierChips">
+      <button class="chip" data-v="0">Tier 0 Full</button><button class="chip" data-v="1">Tier 1 Reduced</button><button class="chip" data-v="2">Tier 2 Soft</button>
+    </div>
+    <div class="note" style="font-size:.85rem;margin:8px 0 0">Tier 0 is the provisional budget (2 maps at 2048). Details in shadow-tiers.md.</div>
+  </div>
+
+  </details>
+
+  <div class="group" id="envInfo" style="font-size:.9rem;color:var(--dim)">Checking device features…</div>
+  <div id="needInfo"></div>
+  <button class="mid" id="updateBtn" title="Reloads this page from the network to pick up the newest version">Update: reload latest version</button>
+  <span style="color:var(--dim);font-size:.8rem">game-scene build 2026-12-11 v0.1.0</span>
+</section>
+
+<section id="run" class="screen">
+  <canvas id="gl"></canvas>
+  <div id="overlay">
+    <div class="row">
+      <div><span class="k">Elapsed</span><span class="v" id="oElapsed">0:00</span></div>
+      <div><span class="k">Remaining</span><span class="v" id="oRemain">0:00</span></div>
+      <div><span class="k">FPS</span><span class="v" id="oFps">–</span></div>
+      <div><span class="k">Battery</span><span class="v" id="oBatt">–</span></div>
+    </div>
+    <canvas id="fpsGraph"></canvas>
+    <div id="info"></div>
+    <div id="autoBar" style="display:none;font:12px/1.35 ui-monospace,monospace;color:#ffe9a8;margin-top:6px"></div>
+    <div id="counts"></div>
+    <div id="dbg" style="display:none;margin-top:6px">Force shadow tier:
+      <button class="mid" data-tier="0">0</button><button class="mid" data-tier="1">1</button><button class="mid" data-tier="2">2</button></div>
+  </div>
+  <div id="lowWarn">Battery at 10% or below. Test keeps running; stop early if needed.</div>
+  <button id="stopBtn">Stop early</button>
+</section>
+
+<section id="summary" class="screen">
+  <h1>Run summary</h1>
+  <div id="benchSum"></div>
+  <table class="sum" id="sumTable"></table>
+  <div id="autoLog"></div>
+  <h2>FPS and battery over time</h2>
+  <canvas id="chart"></canvas>
+  <p class="note" style="font-size:.85rem">Green = 5 s average FPS (left axis). Orange = battery % (right axis). Red dashed line = throttling onset (if found).</p>
+  <h2>Flagged events</h2>
+  <div id="flagList"></div>
+  <h2>Export</h2>
+  <button class="mid" id="jsonBtn">Download JSON</button>
+  <button class="mid" id="copyJsonBtn">Copy JSON</button>
+  <button class="mid" id="copyBtn">Copy text summary</button>
+  <span id="copyMsg" style="color:var(--acc)"></span>
+  <textarea id="sumText" readonly></textarea>
+  <button class="mid" id="againBtn">Back to start</button>
+</section>
+
+<footer>Designed and created by SlimeTrail Productions</footer>
+
+<!-- Game Logic lane CPU load (classic script, sets window.GameLogicLoad). If it is missing the page still runs and logs it as absent. -->
+<script src="game-logic-load.js"></script>
+<script>
+(function(){
+'use strict';
+/* =====================================================================================
+   BUDGET SCENE TEST: one combined scene at the full provisional budget, 20 minutes, no quality step-down.
+
+   QUALITY-STATE HOOK (for a future automatic step-down; nothing uses it today)
+   ---------------------------------------------------------------------------
+   * QUALITY below is the single object the renderer reads EVERY frame (syncQuality()).
+     Change any field and the next frame rebuilds exactly what changed (draw plan, light
+     program, shadow maps, particle buffer) and logs a 'quality' event in the export.
+   * onBudgetSample(sample) is called once per 5 s sample, right after the sample is logged.
+     It currently does NOTHING. A future step-down would inspect `sample` (fps_avg,
+     fps_1pct_low, battery_pct, counts) and mutate QUALITY from there.
+   * Counts shown on screen and exported are MEASURED by wrapping the GL draw calls, never
+     read back from QUALITY, so a step-down would show up in the numbers automatically.
+   * SHADOW TIERS (see shadow-tiers.md): set QUALITY.shadowTier to 0, 1 or 2. The renderer
+     cross-fades to the new tier over QUALITY.switching.fadeMs (500 ms). QUALITY.shadowMaps and
+     QUALITY.shadowSize are OUTPUTS derived from the tier: do not set them. QUALITY.switching holds
+     only fadeMs plus a pointer: triggers and cool-downs live in Battery and Power Management's
+     /workspace/projects/s24-stress-test/quality-stepdown-triggers.md, not in this page.
+     ?tier=N picks the starting tier, ?debug=1 shows force buttons in the run overlay.
+   * LOAD MULTIPLIER (see load-multiplier.md): ?load=0.25..4 or the start-screen chips. Scales draws, triangles, particles and
+     lights from BASE_BUDGET (1x = 5,000 / 4,000,000 / 200,000 / 16) when the run starts; lights are capped by the device's
+     MAX_FRAGMENT_UNIFORM_VECTORS and the cap is recorded. Shadow maps follow the shadow tier only. ?pix=1..4 (separate) adds
+     invisible extra per-pixel light math; 1x adds nothing. The budget check compares against the multiplied QUALITY values.
+   ===================================================================================== */
+/* =====================================================================================
+   GAME SCENE (game-scene.html): built from budget-scene.html at 3660379. Everything above still applies, plus:
+   * BENCH (default): one tap, hard cap 10:00, isolated sweeps -> full-scene ceiling -> 3 min hold -> one result JSON (BENCH section).
+   * Classic modes kept: ?load=X fixed run, ?auto=1 auto-tune (starts at 1x here), ?mode=classic. The load range is 0.05-4 here.
+   * GAME LAYER: textured materials, see-through layers, GPU-skinned 56-bone characters (STAND-IN art), scaled by load (GAME LAYER section).
+   * CPU game logic is NOT in this page: game-logic-load.js (window.GameLogicLoad) is started in the full scene; window.GameLogicHook is an optional generic hook.
+   ===================================================================================== */
+const BUILD = 'game-scene 2026-12-11 v0.1.0';
+const qs = new URLSearchParams(location.search);
+const SAMPLE_S = 5;                    // log interval, same as long-session.html
+const PLANNED_MIN = 20;                // the 20-minute timer
+const TARGET_W = 1080, TARGET_H = 2340; // required drawing-buffer size (portrait)
+const QUICK = qs.get('quick') === '1'; // test only: 20 s run
+const forceBuf = qs.get('buf');        // test only: "WxH" override of the drawing buffer
+const fakeBatt = qs.get('fakebattery'); // test only, same as long-session.html: "start,end" percent
+
+// Shadow sharpness tiers. Range is the half-extent of the shadow volume around the scene focus; it is deliberately the SAME in
+// every tier so no tier removes real-time shadows from any object (Art floor: far objects lose them only at Landscape Tier 1).
+// `light` index i of a tier uses key light i. Slots (fixed): 0 = light0@2048 spacing1, 1 = light1@2048 spacing1, 2 = light0@1024 spacing2.
+const SHADOW_TIERS = [
+  { name:'Full',    maps:2, res:2048, rangeM:24, pcfTaps:'3x3', pcfSpacingTexels:1, cascades:0, blob:{ strength:0.18, scale:1.4 } },
+  { name:'Reduced', maps:1, res:2048, rangeM:24, pcfTaps:'3x3', pcfSpacingTexels:1, cascades:0, blob:{ strength:0.32, scale:1.6 } },
+  { name:'Soft',    maps:1, res:1024, rangeM:24, pcfTaps:'3x3', pcfSpacingTexels:2, cascades:0, blob:{ strength:0.55, scale:1.9 } }
+];
+const SHADOW_SLOTS = [ { light:0, res:2048, spacing:1 }, { light:1, res:2048, spacing:1 }, { light:0, res:1024, spacing:2 } ];
+// Switching: only fadeMs is read here. Triggers, cool-downs and anti-flapping are NOT defined in this page; they are owned by
+// Battery and Power Management in /workspace/projects/s24-stress-test/quality-stepdown-triggers.md.
+const SHADOW_SWITCHING = {
+  fadeMs:500,
+  triggers_owner:'Battery and Power Management: /workspace/projects/s24-stress-test/quality-stepdown-triggers.md',
+  calm_mode:'separate switch, not read or written by shadow tiers'
+};
+const QUALITY = { draws:5000, tris:4000000, lights:16, shadowTier:0, shadowMaps:2, shadowSize:2048, particles:200000, layers:24, chars:24, texLoad:1, switching:SHADOW_SWITCHING };
+// ---------- load multiplier (see load-multiplier.md) ----------
+// BASE_BUDGET is 1x. The multiplier scales draws, triangles, particles and lights (lights capped by the device's fragment uniform
+// limit). Shadow maps are NOT scaled: they follow QUALITY.shadowTier. Extra per-pixel shading is a SEPARATE setting (pixelCost),
+// 1x adds nothing, so 1x/1x builds exactly the same shaders and scene as before.
+const BASE_BUDGET = { draws:5000, tris:4000000, lights:16, particles:200000 };
+const LOAD_STEPS = [0.05, 0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4], LOAD_MIN = 0.05, LOAD_MAX = 4; // game-scene: floor 0.05 (budget-scene: 0.25)
+// ---------- GAME LAYER constants (game-scene.html only; GL side is further down) ----------
+// Three extra ways of drawing, all procedural same-size STAND-IN art (asset loading is disabled: the art seats are stopped):
+//  textured materials (QUALITY.texLoad), see-through layers (QUALITY.layers), GPU-skinned characters (QUALITY.chars).
+const ART = 'STAND-IN';
+const TEX_SIZES = [2048, 1024, 512, 256];
+const GAME_BASE = { materials:{ 2048:2, 1024:6, 512:12, 256:16 }, props:360, layers:24, layerMix:{ smoke:8, water:2, glass:4, foliage:10 }, cardsPerFoliage:48, chars:24 };
+const MIB = 1048576, texMB = s => s*s*4*1.33/MIB, texMBExact = s => { let b = 0; for (let x = s; x >= 1; x >>= 1) b += x*x*4; return b/MIB; };
+function gameTargets(m){ return { texLoad:m, layers:m > 0 ? Math.max(4, Math.round(GAME_BASE.layers*m)) : 0, chars:m > 0 ? Math.max(1, Math.round(GAME_BASE.chars*m)) : 0 }; }
+function layerMix(total){ const out = { smoke:0, water:0, glass:0, foliage:0 }, keys = ['foliage','smoke','glass','water']; if (total <= 0) return out;
+  if (total < 4) { for (let i = 0; i < total; i++) out[keys[i]]++; return out; }
+  keys.forEach(k => out[k] = 1); const rest = total - 4, sum = 24, rem = [];
+  keys.forEach(k => { const x = rest * GAME_BASE.layerMix[k] / sum; out[k] += Math.floor(x); rem.push([x - Math.floor(x), k]); });
+  let left = total - keys.reduce((a,k) => a + out[k], 0); rem.sort((a,b) => b[0]-a[0]); for (let i = 0; left > 0; i++, left--) out[rem[i % 4][1]]++;
+  return out; }
+function materialPlan(t){ const mats = {}; let n = 0; for (const s of TEX_SIZES) { mats[s] = Math.round(GAME_BASE.materials[s]*t); n += mats[s]; } if (t > 0 && n === 0) { mats[256] = 1; n = 1; }
+  return { mats, n, props:n ? Math.max(n, Math.round(GAME_BASE.props*t)) : 0 }; }
+
+const PIX_STEPS = [1, 1.5, 2, 3, 4], PIX_MIN = 1, PIX_MAX = 4;
+const LIGHT_RESERVED_VEC4 = 32, LIGHT_HARD_CAP = 128; // vec4 slots kept for the scene shader's other uniforms; lpArr/lcArr size
+const clampTo = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(v*100)/100));
+const LOAD = { multiplier:1, source:'default', requested:null, pixelCost:1, pixelSource:'default', pixelRequested:null };
+(function parseLoad(){
+  const l = qs.get('load'); if (l != null) { const v = parseFloat(l); LOAD.requested = l; if (isFinite(v)) { LOAD.multiplier = clampTo(v, LOAD_MIN, LOAD_MAX); LOAD.source = 'url'; } }
+  const x = qs.get('pix'); if (x != null) { const v = parseFloat(x); LOAD.pixelRequested = x; if (isFinite(v)) { LOAD.pixelCost = clampTo(v, PIX_MIN, PIX_MAX); LOAD.pixelSource = 'url'; } }
+})();
+// ---------- auto-tune switches (see auto-tune.md). Plain ?load= runs never read any of this. ----------
+const AUTO_ON = qs.get('auto') === '1';
+const AUTO_TEST = AUTO_ON && qs.get('autotest') === '1'; // test only: shortens times and feeds synthetic frame times. Needs BOTH ?auto=1 and ?autotest=1.
+
+// ---------- BENCH switches (default mode of game-scene.html, see the BENCH section) ----------
+// Classic modes stay available: ?load=X (fixed run) or ?auto=1 (auto-tune, starts at 1x on this page) or ?mode=classic.
+const BENCH_ON = !(AUTO_ON || qs.get('load') != null || qs.get('mode') === 'classic');
+const BENCH_TEST = BENCH_ON && qs.get('autotest') === '1'; // test only: synthetic frame times + compressed time (?ts=, default 0.25)
+const TS = BENCH_TEST ? (parseFloat(qs.get('ts')) > 0 ? parseFloat(qs.get('ts')) : 0.25) : 1;
+const TRS = BENCH_TEST && parseFloat(qs.get('trs')) > 0 ? Math.min(1, parseFloat(qs.get('trs'))) : 1; // TEST ONLY: draw a scaled-down scene so slow software GL can run the flow (counts then do not match the nominal loads)
+const BP = { capS:600*TS, sweepAxisS:45*TS, sweepWinS:5*TS, fullWinS:10*TS, holdS:180*TS, holdTickS:10*TS, passLow:58, skipFrames:BENCH_TEST ? 1 : 4,
+  fullStart:1, fullStepDown:1.25, refineRatio:1.025, floor:LOAD_MIN, gameLogicBodies:2000, timeScale:TS, testRenderScale:TRS };
+const SWEEP_BASE = { draws:300, tris:300000, lights:2, particles:10000, layers:0, chars:0, texLoad:0 }; // the light baseline while one axis ramps
+const SWEEPS = [
+  { axis:'draws', unit:'camera draw calls', steps:[1000, 1400, 1960, 2744, 3842, 5378, 7530, 10541, 14758, 20661] },
+  { axis:'tris', unit:'camera triangles', steps:[500000, 750000, 1125000, 1687500, 2531250, 3796876, 5695312, 8542968, 12814452, 19221678] },
+  { axis:'lights', unit:'point lights (capped by the fragment uniform limit)', steps:[1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 128] },
+  { axis:'layers', unit:'see-through layers (smoke/water/glass/foliage mix)', steps:[2, 3, 5, 7, 11, 16, 24, 36, 54, 81] },
+  { axis:'particles', unit:'additive particles', steps:[50000, 80000, 128000, 204800, 327680, 524288, 838861, 1342177, 2147484, 3435974] } ];
+if (AUTO_ON && LOAD.source === 'default') { LOAD.multiplier = 1; LOAD.source = 'auto start'; } // game-scene: ?auto=1 starts at 1x (the highest) unless ?load= gave a usable value
+const AUTO_P = AUTO_ON ? (function(){
+  const num = (k, d) => { const v = parseFloat(qs.get(k)); return AUTO_TEST && isFinite(v) && v > 0 ? v : d; };
+  return { winS:num('aw', 60), firstStep:0.10, minStep:0.025, passLow:58, settleS:num('asettle', 180), holdS:num('ahold', 1200),
+    skipFrames:Math.round(num('askip', 4)), startDefault:1 };
+})() : null;
+function loadTargets(m, maxFragVec){
+  const cap = Math.min(LIGHT_HARD_CAP, Math.max(1, Math.floor(((maxFragVec || 224) - LIGHT_RESERVED_VEC4) / 2)));
+  const lr = Math.max(1, Math.round(BASE_BUDGET.lights * m));
+  return { draws:Math.round(BASE_BUDGET.draws * m), tris:2 * Math.round(BASE_BUDGET.tris * m / 2), particles:Math.round(BASE_BUDGET.particles * m),
+    lights:Math.min(lr, cap), lights_requested:lr, lights_cap:cap, lights_capped:lr > cap };
+}
+// Extra per-pixel work: (pixelCost - 1) x lights additional point-light evaluations per lit camera-pass fragment, added at 1e-6 weight
+// (invisible). PIXR full-or-partial repeats of the light loop; the last repeat stops after PIXLAST lights.
+function pixPlan(maxL){
+  const extra = (LOAD.pixelCost - 1) * maxL; if (extra <= 0) return null;
+  const R = Math.ceil(LOAD.pixelCost - 1 - 1e-9), last = Math.round(extra - (R - 1) * maxL);
+  return { PIXR:R, PIXLAST:Math.max(1, Math.min(maxL, last)), extra_evals:(R - 1) * maxL + Math.max(1, Math.min(maxL, last)) };
+}
+function applyLoad(maxFragVec){
+  const t = loadTargets(LOAD.multiplier, maxFragVec);
+  QUALITY.draws = t.draws; QUALITY.tris = t.tris; QUALITY.lights = t.lights; QUALITY.particles = t.particles;
+  Object.assign(QUALITY, gameTargets(LOAD.multiplier)); // game layer follows the load
+  const overridden = applyTestQ();
+  const pp = pixPlan(QUALITY.lights);
+  const info = { multiplier:LOAD.multiplier, source:LOAD.source, url_value:LOAD.requested, range:[LOAD_MIN, LOAD_MAX], steps:LOAD_STEPS,
+    scales:'draws, triangles, particles, lights (x multiplier); shadow maps follow the shadow tier, not the load',
+    base_1x:BASE_BUDGET, targets:{ draws:QUALITY.draws, tris:QUALITY.tris, lights:QUALITY.lights, particles:QUALITY.particles },
+    lights_requested:t.lights_requested, lights_cap:t.lights_cap, lights_capped:t.lights_capped, max_fragment_uniform_vectors:maxFragVec || null,
+    pixel_cost:LOAD.pixelCost, pixel_cost_source:LOAD.pixelSource, pixel_cost_url_value:LOAD.pixelRequested,
+    pixel_extra_light_evals_per_fragment:pp ? pp.extra_evals : 0, test_q_override:overridden, game_targets:gameTargets(LOAD.multiplier) };
+  if (t.lights_capped) logEvent('load', 'Lights capped at ' + t.lights_cap + ' (wanted ' + t.lights_requested + ') by MAX_FRAGMENT_UNIFORM_VECTORS=' + maxFragVec);
+  return info;
+}
+function qSnap(){ const o = Object.assign({}, QUALITY); delete o.switching; const T = SHADOW_TIERS[Math.max(0, Math.min(SHADOW_TIERS.length-1, o.shadowTier|0))]; o.shadowMaps = T.maps; o.shadowSize = T.res; return o; } // derived fields always follow the tier
+const clampTier = t => Math.max(0, Math.min(SHADOW_TIERS.length-1, t|0));
+function applyTestQ(){ // test only: ?q=draws:500,tris:200000,particles:2000,lights:4 (wins over the load multiplier)
+  const q = qs.get('q'); if (q) q.split(',').forEach(kv => { const [k,v] = kv.split(':'); if (k in QUALITY && k !== 'switching') QUALITY[k] = +v; });
+  return q || null;
+}
+(function testOverrides(){ applyTestQ(); if (qs.get('tier') != null) QUALITY.shadowTier = clampTier(+qs.get('tier')); })();
+let AUTO = null, B = null; // B = bench state (BENCH section) // auto-tune state, only set by ?auto=1 (see the AUTO-TUNE section)
+function onBudgetSample(sample){ /* intentionally empty: hook for a future quality step-down. */ }
+
+let chosenMin = PLANNED_MIN;
+if (qs.get('minutes')) { const m = parseFloat(qs.get('minutes')); if (m > 0) chosenMin = m; }
+if (QUICK) chosenMin = 20 / 60;
+if (AUTO_ON && !qs.get('minutes') && !QUICK) chosenMin = AUTO_TEST ? 15 : 240;
+if (BENCH_ON) chosenMin = BP.capS / 60; // bench: hard cap from the tap // auto mode ends when a level has held; this is only the safety cap
+
+const $ = id => document.getElementById(id);
+function fmt(s){ s = Math.max(0, Math.round(s)); const h = Math.floor(s/3600), m = Math.floor(s%3600/60), x = s%60;
+  return (h ? h + ':' + String(m).padStart(2,'0') : m) + ':' + String(x).padStart(2,'0'); }
+function r1(x){ return x == null || !isFinite(x) ? null : Math.round(x*10)/10; }
+function nf(n){ return n == null ? '–' : Number(n).toLocaleString('en-US'); }
+function showErr(m){ const e = $('errBox'); e.style.display = 'block'; e.textContent = (e.textContent ? e.textContent + '\n' : '') + m; }
+window.addEventListener('error', e => { try { S.events.push({ t:r1(S.running ? elapsed() : 0), type:'error', msg:'JS error: ' + e.message }); } catch(_){} showErr('JS error: ' + e.message); });
+window.addEventListener('unhandledrejection', e => showErr('Unhandled promise rejection: ' + (e.reason && e.reason.message || e.reason)));
+
+// ---------- state (same shape as long-session.html) ----------
+const S = { running:false, done:false, mode:'', t0:0, durS:0, samples:[], events:[], flags:[], frameDeltas:[], lastFrame:0,
+  wakeLock:null, battery:null, hiddenInWindow:false, lastSampleT:0, raf:0, tick:0, batt:{level:null, charging:null, api:'pending'},
+  liveFps:[], tierDeltas:[], summary:null, flagged20:false, flagged10:false, info:{}, tester:{}, quality:QUALITY, ctxLost:false };
+window.__stress = S; // test hook (same name as long-session.html)
+function elapsed(){ return (performance.now() - S.t0) / 1000; }
+function logEvent(type, msg){ const e = { t: r1(S.running ? elapsed() : 0), type, msg }; S.events.push(e); return e; }
+
+// ---------- start screen: tester questions ----------
+const ans = { loc:null, apps:null, chg:null };
+function selChips(box, v){ [...box.children].forEach(c => c.classList.toggle('sel', c.dataset.v == v)); }
+$('locChips').addEventListener('click', e => { if (!e.target.dataset.v) return; ans.loc = e.target.dataset.v; selChips($('locChips'), ans.loc); });
+$('appChips').addEventListener('click', e => { if (!e.target.dataset.v) return; ans.apps = e.target.dataset.v; selChips($('appChips'), ans.apps); });
+$('chgChips').addEventListener('click', e => { if (!e.target.dataset.v) return; ans.chg = e.target.dataset.v; ans.chgEdited = true; selChips($('chgChips'), ans.chg); });
+$('durTxt').textContent = AUTO_ON ? 'up to ' + fmt(chosenMin * 60) + ' (auto-tune ends as soon as one load level has held ' + fmt(AUTO_P.holdS) + ' straight)' : fmt(chosenMin * 60) + (chosenMin !== PLANNED_MIN ? ' (test override)' : '');
+$('tierChips').addEventListener('click', e => { if (e.target.dataset.v == null) return; QUALITY.shadowTier = clampTier(+e.target.dataset.v); selChips($('tierChips'), QUALITY.shadowTier); });
+selChips($('tierChips'), QUALITY.shadowTier);
+function chipsFor(box, steps, cur){ box.innerHTML = steps.map(v => '<button class="chip" data-v="' + v + '">' + v + 'x</button>').join('');
+  if (!steps.includes(cur)) box.insertAdjacentHTML('beforeend', '<button class="chip" data-v="' + cur + '">' + cur + 'x (URL)</button>'); selChips(box, cur); }
+function renderLoadNote(){ const t = loadTargets(LOAD.multiplier, 9999), T = SHADOW_TIERS[QUALITY.shadowTier];
+  $('nDraws').textContent = nf(t.draws); $('nTris').textContent = nf(t.tris); $('nLights').textContent = t.lights_requested; $('nParts').textContent = nf(t.particles);
+  $('nShadow').textContent = (T.maps === 2 ? 'two ' : 'one ') + T.res + '×' + T.res;
+  $('loadNote').textContent = (LOAD.multiplier !== 1 ? ' (load ' + LOAD.multiplier + 'x of the full provisional budget)' : '') + (LOAD.pixelCost !== 1 ? ', extra per-pixel shading ' + LOAD.pixelCost + 'x' : '') + (AUTO_ON ? ', AUTO-TUNE ON: starts at ' + LOAD.multiplier + 'x and steps the load itself' : ''); }
+chipsFor($('loadChips'), LOAD_STEPS, LOAD.multiplier); chipsFor($('pixChips'), PIX_STEPS, LOAD.pixelCost); renderLoadNote();
+$('loadChips').addEventListener('click', e => { if (e.target.dataset.v == null) return; LOAD.multiplier = +e.target.dataset.v; LOAD.source = 'start screen'; selChips($('loadChips'), LOAD.multiplier); renderLoadNote(); });
+$('pixChips').addEventListener('click', e => { if (e.target.dataset.v == null) return; LOAD.pixelCost = +e.target.dataset.v; LOAD.pixelSource = 'start screen'; selChips($('pixChips'), LOAD.pixelCost); renderLoadNote(); });
+$('tierChips').addEventListener('click', renderLoadNote);
+if (qs.get('debug') === '1') { $('dbg').style.display = 'block'; $('dbg').addEventListener('click', e => { const t = e.target.dataset.tier; if (t == null) return; QUALITY.shadowTier = clampTier(+t); }); }
+$('updateBtn').addEventListener('click', () => { location.reload(); });
+if (!BENCH_ON) { $('classicNote').style.display = 'block'; $('benchNote').style.display = 'none'; $('startBtn').textContent = 'Start (classic mode)'; }
+
+// ---------- battery (copied from long-session.html) ----------
+async function initBattery(){
+  if (fakeBatt) {
+    const [a,b] = fakeBatt.split(',').map(Number);
+    S.batt = { level:a/100, charging:false, api:'simulated (test only)' }; S.fake = { a:a/100, b:b/100 };
+    logEvent('battery', 'SIMULATED battery values (test hook ?fakebattery) - not real data'); return;
+  }
+  if (!('getBattery' in navigator)) { S.batt.api = 'Battery API not available'; logEvent('battery','Battery API not available'); return; }
+  try {
+    const b = await navigator.getBattery();
+    S.battery = b; S.batt = { level:b.level, charging:b.charging, api:'available' };
+    b.addEventListener('levelchange', () => { S.batt.level = b.level; checkBattFlags(); });
+    b.addEventListener('chargingchange', () => {
+      S.batt.charging = b.charging;
+      logEvent('charging', 'Charging state changed to ' + (b.charging ? 'CHARGING' : 'not charging') + ' - battery reading is spoiled from here');
+    });
+  } catch (err) { S.batt.api = 'Battery API not available'; logEvent('battery','Battery API not available (' + err.message + ')'); }
+}
+function updateFakeBatt(){
+  if (!S.fake) return;
+  const p = Math.min(1, elapsed() / S.durS);
+  S.batt.level = Math.round((S.fake.a + (S.fake.b - S.fake.a) * p) * 100) / 100; checkBattFlags();
+}
+function checkBattFlags(){
+  const L = S.batt.level; if (L == null || !S.running) return;
+  if (!S.batt.charging) {
+    if (!S.flagged20 && L < 0.20) { S.flagged20 = true; S.flags.push(logEvent('flag', 'Battery under 20% (not charging) at ' + fmt(elapsed()) + ' elapsed')); }
+    if (!S.flagged10 && L <= 0.10) { S.flagged10 = true; S.flags.push(logEvent('flag', 'Battery at 10% or below (not charging) at ' + fmt(elapsed()) + ' elapsed')); $('lowWarn').style.display = 'block'; }
+  }
+}
+// prefill the charging chip from the Battery API on page load (still editable)
+(async function prefill(){
+  if (fakeBatt) { $('chgNote').textContent = 'Test hook: simulated battery.'; return; }
+  if (!('getBattery' in navigator)) { $('chgNote').textContent = 'Battery API not available here: please pick one.'; ans.chgSource = 'Battery API not available'; return; }
+  try {
+    const b = await navigator.getBattery();
+    ans.chgApi = b.charging; ans.chgSource = 'prefilled from Battery API';
+    if (!ans.chgEdited) { ans.chg = b.charging ? 'yes' : 'no'; selChips($('chgChips'), ans.chg); }
+    $('chgNote').textContent = 'Pre-filled from the Battery API (' + (b.charging ? 'charging' : 'not charging') + ', ' + Math.round(b.level * 100) + '%). Change it if wrong.';
+  } catch (err) { $('chgNote').textContent = 'Battery API failed (' + err.message + '): please pick one.'; ans.chgSource = 'Battery API failed'; }
+})();
+
+// ---------- wake lock (copied from long-session.html) ----------
+async function requestWake(){
+  if (!('wakeLock' in navigator)) { if (!S.info.wakeNoted) { S.info.wakeNoted = 1; logEvent('wakelock','Screen Wake Lock not supported - keep the screen on manually'); } return; }
+  try {
+    S.wakeLock = await navigator.wakeLock.request('screen');
+    logEvent('wakelock','Screen Wake Lock acquired');
+    S.wakeLock.addEventListener('release', () => { if (S.running) logEvent('wakelock','Screen Wake Lock released'); });
+  } catch (err) { logEvent('wakelock','Screen Wake Lock request failed: ' + err.message); }
+}
+document.addEventListener('visibilitychange', () => {
+  if (!S.running) return;
+  if (document.hidden) { S.hiddenInWindow = true; S.lastFrame = 0; logEvent('visibility','Page hidden - rendering paused by browser'); autoInterrupt('page hidden'); }
+  else { logEvent('visibility','Page visible again'); S.lastFrame = 0; requestWake(); autoInterrupt('page visible again'); }
+});
+
+// ---------- math / meshes (same helpers as render-load.html) ----------
+const FOVY = 55*Math.PI/180, NEAR = 0.3, FAR = 300, GROUND_Y = -4, PITCH = 0.2;
+const FOG = [0.46,0.58,0.72], SUN = norm3([0.45,0.8,0.35]);
+function norm3(v){ const l = Math.hypot(v[0],v[1],v[2]) || 1; return [v[0]/l,v[1]/l,v[2]/l]; }
+function cross3(a,b){ return [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]; }
+function perspective(f,a,n,fa){ const t = 1/Math.tan(f/2), m = new Float32Array(16); m[0]=t/a; m[5]=t; m[10]=(fa+n)/(n-fa); m[11]=-1; m[14]=2*fa*n/(n-fa); return m; }
+function ortho(l,r,b,t,n,f){ const m = new Float32Array(16); m[0]=2/(r-l); m[5]=2/(t-b); m[10]=-2/(f-n); m[12]=-(r+l)/(r-l); m[13]=-(t+b)/(t-b); m[14]=-(f+n)/(f-n); m[15]=1; return m; }
+function lookAt(e,c,u){ const z = norm3([e[0]-c[0],e[1]-c[1],e[2]-c[2]]), x = norm3(cross3(u,z)), y = cross3(z,x), m = new Float32Array(16);
+  m[0]=x[0]; m[1]=y[0]; m[2]=z[0]; m[4]=x[1]; m[5]=y[1]; m[6]=z[1]; m[8]=x[2]; m[9]=y[2]; m[10]=z[2];
+  m[12]=-(x[0]*e[0]+x[1]*e[1]+x[2]*e[2]); m[13]=-(y[0]*e[0]+y[1]*e[1]+y[2]*e[2]); m[14]=-(z[0]*e[0]+z[1]*e[1]+z[2]*e[2]); m[15]=1; return m; }
+function mul(a,b){ const o = new Float32Array(16); for (let c=0;c<4;c++) for (let r=0;r<4;r++){ let s=0; for (let k=0;k<4;k++) s += a[k*4+r]*b[c*4+k]; o[c*4+r]=s; } return o; }
+function mulberry32(a){ return function(){ a|=0; a=a+0x6D2B79F5|0; let t=Math.imul(a^a>>>15,1|a); t=t+Math.imul(t^t>>>7,61|t)^t; return ((t^t>>>14)>>>0)/4294967296; }; }
+function hsv(h,s,v){ const i = Math.floor(h*6), f = h*6-i, p = v*(1-s), q = v*(1-f*s), t = v*(1-(1-f)*s);
+  switch (i%6){ case 0:return[v,t,p]; case 1:return[q,v,p]; case 2:return[p,v,t]; case 3:return[p,q,v]; case 4:return[t,p,v]; default:return[v,p,q]; } }
+
+// ---------- GL: context, call counters, shaders ----------
+const cv = $('gl');
+let gl = null, W = 0, H = 0, cssW = 0, cssH = 0, G = {}, progCache = {}, camProj = null, camVP = new Float32Array(16), LIGHTS = null;
+
+// Per-frame counters. They wrap the real GL calls, so what is counted is what the page actually submitted.
+const C = {
+  f:null, last:null, win:null, inShadow:false, kind:null, vp:[0,0], passDrawn:false, alloc:[], totalFrames:0, matchFrames:0, firstMismatch:null,
+  blank(){ return { draws_main:0, draws_shadow:0, tris_geometry:0, tris_particle_quads:0, tris_shadow:0, lights_active:0, light_uniform_vecs:0, shadow_passes:0, shadow_pass_sizes:[], particles_live:0, instanced_draws_main:0, blob_draws:0, blob_instances:0, character_instances:0,
+    game_tex_draws:0, game_tex_instances:0, game_tris_textured:0, game_skin_draws:0, game_tris_skinned:0, game_bones_drawn:0, game_skin_blob_instances:0, game_tris_skin_blobs:0,
+    game_layer_draws:0, game_layer_instances:0, game_tris_layers:0, game_draws_shadow_skin:0, game_tris_shadow_skin:0, transition:false }; },
+  begin(){ this.f = this.blank(); this.inShadow = false; this.passDrawn = false; },
+  end(){
+    const f = this.f; f.shadow_pass_sizes = f.shadow_pass_sizes.slice(); this.last = f; this.totalFrames++;
+    const Qa = G.appliedQ || QUALITY; // compare against the state this frame was actually drawn with
+    f.transition = !!(FX && FX.fading);
+    const TT = SHADOW_TIERS[FX ? FX.goalTier : 0];
+    const exp = { draws_main:Qa.draws, tris_geometry:Qa.tris, lights_active:Qa.lights, particles_live:Qa.particles };
+    let ok = true; for (const k in exp) if (f[k] !== exp[k]) ok = false;
+    if (f.blob_instances !== f.character_instances || f.character_instances < 1) ok = false; // every character has its blob
+    const ge = gameExpected(); if (ge) for (const k in ge) { exp[k] = ge[k]; if (f[k] !== ge[k]) ok = false; } // game layer: exact counts too
+    // shadow passes and sizes are only checked in steady state; during the cross-fade the union of both tiers' maps is drawn on purpose
+    let szOk = true;
+    if (f.transition) this.transitionFrames = (this.transitionFrames || 0) + 1;
+    else { szOk = f.shadow_passes === TT.maps && f.shadow_pass_sizes.length === TT.maps && f.shadow_pass_sizes.every(s => s === TT.res + 'x' + TT.res); exp.shadow_passes = TT.maps; exp.shadow_size = TT.res; }
+    if (ok && szOk) this.matchFrames++; else if (!this.firstMismatch) this.firstMismatch = { frame:this.totalFrames, counted:f, expected:exp };
+    if (!this.win) this.win = { n:0, min:{}, max:{}, sizes:new Set() };
+    const w = this.win; w.n++;
+    for (const k of Object.keys(f)) { if (typeof f[k] !== 'number') continue; w.min[k] = w.min[k] === undefined ? f[k] : Math.min(w.min[k], f[k]); w.max[k] = w.max[k] === undefined ? f[k] : Math.max(w.max[k], f[k]); }
+    w.sizes.add(f.shadow_pass_sizes.join(','));
+  }
+};
+function tally(mode, count, inst, instanced){
+  const f = C.f; if (!f) return;
+  const tris = (mode === 4 ? count/3 : mode === 5 ? Math.max(0,count-2) : 0) * inst; // 4=TRIANGLES 5=TRIANGLE_STRIP
+  if (C.inShadow) {
+    if (!C.passDrawn) { C.passDrawn = true; f.shadow_passes++; f.shadow_pass_sizes.push(C.vp[0] + 'x' + C.vp[1]); }
+    if (C.kind === 'skindepth') { f.game_draws_shadow_skin++; f.game_tris_shadow_skin += tris; } else { f.draws_shadow++; f.tris_shadow += tris; }
+  } else if (C.kind === 'tex') { f.game_tex_draws++; f.game_tex_instances += inst; f.game_tris_textured += tris; } // game layer: counted apart from the budget numbers
+  else if (C.kind === 'skin') { f.game_skin_draws++; f.game_tris_skinned += tris; f.game_bones_drawn += G.game ? G.game.bonesPerChar : 0; }
+  else if (C.kind === 'skinblob') { f.game_skin_blob_instances += inst; f.game_tris_skin_blobs += tris; }
+  else if (C.kind === 'layer') { f.game_layer_draws++; f.game_layer_instances += inst; f.game_tris_layers += tris; }
+  else {
+    f.draws_main++; if (instanced) f.instanced_draws_main++;
+    if (C.kind === 'blob') { f.blob_draws++; f.blob_instances += inst; f.tris_geometry += tris; }
+    else if (C.kind === 'scene' && instanced) { f.character_instances += inst; f.tris_geometry += tris; }
+    else if (C.kind === 'particles') { f.tris_particle_quads += tris; f.particles_live += inst; } else f.tris_geometry += tris;
+  }
+}
+function instrument(g){
+  const o = {}; ['drawElements','drawArrays','drawElementsInstanced','drawArraysInstanced','useProgram','bindFramebuffer','viewport','getUniformLocation','uniform1i','uniform4fv','texImage2D']
+    .forEach(n => { o[n] = g[n].bind(g); });
+  g.drawElements = (m,c,t,off) => { tally(m,c,1,false); o.drawElements(m,c,t,off); };
+  g.drawArrays = (m,s,c) => { tally(m,c,1,false); o.drawArrays(m,s,c); };
+  g.drawElementsInstanced = (m,c,t,off,n) => { tally(m,c,n,true); o.drawElementsInstanced(m,c,t,off,n); };
+  g.drawArraysInstanced = (m,s,c,n) => { tally(m,c,n,true); o.drawArraysInstanced(m,s,c,n); };
+  g.useProgram = p => { C.kind = p ? p.kind : null; o.useProgram(p); };
+  g.bindFramebuffer = (t,f) => { C.inShadow = !!f; C.passDrawn = false; o.bindFramebuffer(t,f); };
+  g.viewport = (x,y,w,h) => { C.vp = [w,h]; o.viewport(x,y,w,h); };
+  g.getUniformLocation = (p,n) => { const l = o.getUniformLocation(p,n); if (l) l._n = n; return l; };
+  g.uniform1i = (l,v) => { if (l && l._n === 'uNumLights' && !C.inShadow && C.f) C.f.lights_active = Math.max(C.f.lights_active, v); o.uniform1i(l,v); };
+  g.uniform4fv = (l,v) => { if (l && l._n === 'uLP' && !C.inShadow && C.f) C.f.light_uniform_vecs = Math.max(C.f.light_uniform_vecs, v.length/4); o.uniform4fv(l,v); };
+  g.texImage2D = function(){ const a = arguments; if (a.length >= 9 && a[2] === g.DEPTH_COMPONENT24 && a[3] > 1) C.alloc.push({ w:a[3], h:a[4], format:'DEPTH_COMPONENT24' }); return o.texImage2D.apply(g, a); };
+}
+
+const PRE_VS = '#version 300 es\nprecision highp float;\nprecision highp int;\n#define attribute in\n#define varying out\n';
+const PRE_FS = '#version 300 es\nprecision highp float;\nprecision highp int;\n#define varying in\n#define texture2D texture\nout vec4 fragColor;\n#define gl_FragColor fragColor\n';
+function compile(type, src){ const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { const l = gl.getShaderInfoLog(s); gl.deleteShader(s); throw new Error('Shader compile failed: ' + l); } return s; }
+function link(kind, vsBody, fsBody, defs){
+  let d = ''; for (const k in defs) d += '#define ' + k + ' ' + defs[k] + '\n';
+  const vs = compile(gl.VERTEX_SHADER, PRE_VS + d + vsBody), fs = compile(gl.FRAGMENT_SHADER, PRE_FS + d + fsBody);
+  const p = gl.createProgram(); gl.attachShader(p,vs); gl.attachShader(p,fs);
+  gl.bindAttribLocation(p,0,'aPos'); gl.bindAttribLocation(p,0,'aCorner'); gl.bindAttribLocation(p,1,'aNrm'); gl.bindAttribLocation(p,2,'aInst'); gl.bindAttribLocation(p,2,'aSeed'); gl.bindAttribLocation(p,3,'aCol');
+  gl.bindAttribLocation(p,2,'aUV'); gl.bindAttribLocation(p,3,'aTan'); gl.bindAttribLocation(p,2,'aJoint'); gl.bindAttribLocation(p,3,'aWeight'); gl.bindAttribLocation(p,4,'aTI'); gl.bindAttribLocation(p,5,'aTR');
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('Program link failed: ' + gl.getProgramInfoLog(p));
+  gl.deleteShader(vs); gl.deleteShader(fs); p.loc = {}; p.kind = kind; return p;
+}
+function U(p,n){ let l = p.loc[n]; if (l === undefined) { l = gl.getUniformLocation(p,n); p.loc[n] = l; } return l; }
+const VS_SCENE = `
+attribute vec3 aPos; attribute vec3 aNrm;
+#ifdef INSTANCED
+attribute vec4 aInst; attribute vec4 aCol; uniform float uTime;
+#else
+uniform mat4 uModel; uniform vec4 uColor;
+#endif
+uniform mat4 uVP;
+varying vec3 vN; varying vec3 vW; varying vec3 vCol;
+void main(){
+#ifdef INSTANCED
+  float a=aCol.w*6.2831853+uTime*0.35; float c=cos(a); float s=sin(a);
+  vec3 p=vec3(c*aPos.x+s*aPos.z,aPos.y,-s*aPos.x+c*aPos.z);
+  vec3 n=vec3(c*aNrm.x+s*aNrm.z,aNrm.y,-s*aNrm.x+c*aNrm.z);
+  vec3 w=p*aInst.w+aInst.xyz; vCol=aCol.rgb;
+#else
+  vec3 w=(uModel*vec4(aPos,1.0)).xyz; vec3 n=(uModel*vec4(aNrm,0.0)).xyz; vCol=uColor.rgb;
+#endif
+  vN=n; vW=w; gl_Position=uVP*vec4(w,1.0);
+}`;
+function fsScene(){
+  return `
+varying vec3 vN; varying vec3 vW; varying vec3 vCol;
+uniform vec3 uCam; uniform vec3 uFog;
+uniform int uNumLights; uniform vec4 uLP[MAXL]; uniform vec4 uLC[MAXL];
+uniform mat4 uSVP[2]; uniform vec3 uSDir[2]; uniform float uSTex[3]; uniform float uSW[3];
+uniform sampler2D uSh0; uniform sampler2D uSh1; uniform sampler2D uSh2;
+#ifdef TEXTURED
+varying vec2 vUV; varying vec3 vT; varying float vTS; uniform sampler2D uAlb; uniform sampler2D uNrm;
+#endif
+float shadowAt(sampler2D t, mat4 m, float texel){
+  vec4 sp=m*vec4(vW,1.0); vec3 pc=sp.xyz/sp.w*0.5+0.5;
+  if(pc.x<0.0||pc.x>1.0||pc.y<0.0||pc.y>1.0||pc.z>1.0) return 1.0;
+  float lit=0.0;
+  for(int x=-1;x<=1;x++){ for(int y=-1;y<=1;y++){
+    float d=texture2D(t,pc.xy+vec2(float(x),float(y))*texel).r;
+    lit+=(pc.z-0.0012<=d)?1.0:0.0; } }
+  return lit/9.0; }
+vec3 keyLight(vec3 N, vec3 V, vec3 alb, vec3 Ld, float term){
+  float nl=max(dot(N,Ld),0.0); vec3 H=normalize(Ld+V);
+  return (alb*vec3(1.0,0.92,0.78)*nl*0.95+vec3(1.0,0.95,0.85)*pow(max(dot(N,H),0.0),48.0)*nl*0.35)*term*SHW; }
+void main(){
+  vec3 N=normalize(vN); vec3 V=normalize(uCam-vW); vec3 alb=vCol; float rimK=0.5;
+#ifdef TEXTURED
+  vec3 tn=texture2D(uNrm,vUV).xyz*2.0-1.0; vec3 T=normalize(vT-N*dot(N,vT)); vec3 Bt=cross(N,T)*vTS; N=normalize(T*tn.x+Bt*tn.y+N*tn.z);
+  alb=pow(texture2D(uAlb,vUV).rgb,vec3(2.2))*vCol; // sRGB texel -> linear once (the output pow 0.4545 encodes once: no double gamma)
+#endif
+#ifdef GROUND
+  vec2 g=vW.xz*0.22; float chk=mod(floor(g.x)+floor(g.y),2.0);
+  vec2 f=abs(fract(g)-0.5); float edge=smoothstep(0.46,0.5,max(f.x,f.y));
+  alb=mix(vec3(0.16,0.20,0.13),vec3(0.23,0.28,0.18),chk)*(1.0-0.35*edge); rimK=0.0;
+#endif
+  vec3 col=alb*mix(vec3(0.07,0.06,0.05),vec3(0.14,0.20,0.32),N.y*0.5+0.5);
+  // two key lights. Each light's shadow term = sum(weight*map lookup) + the unshadowed remainder, so a tier switch cross-fades
+  float w0=uSW[0], w1=uSW[1], w2=uSW[2];
+  float t0=max(1.0-w0-w2,0.0); if(w0>0.0) t0+=w0*shadowAt(uSh0,uSVP[0],uSTex[0]); if(w2>0.0) t0+=w2*shadowAt(uSh2,uSVP[0],uSTex[2]);
+  float t1=max(1.0-w1,0.0); if(w1>0.0) t1+=w1*shadowAt(uSh1,uSVP[1],uSTex[1]);
+  col+=keyLight(N,V,alb,uSDir[0],t0)+keyLight(N,V,alb,uSDir[1],t1);
+  for(int i=0;i<MAXL;i++){ if(i>=uNumLights) break;
+    vec3 Lv=uLP[i].xyz-vW; float d2=dot(Lv,Lv); vec3 L=Lv*inversesqrt(d2+0.0001);
+    float r=uLP[i].w; float at=clamp(1.0-d2/(r*r),0.0,1.0); at*=at;
+    float nl=max(dot(N,L),0.0); vec3 H=normalize(L+V);
+    col+=uLC[i].rgb*(alb*nl+vec3(pow(max(dot(N,H),0.0),40.0))*0.4)*at; }
+#ifdef PIXR
+  vec3 xa=vec3(0.0);
+  for(int rr=0;rr<PIXR;rr++){ vec3 Pw=vW+vec3(float(rr+1)*0.001);
+    for(int i=0;i<MAXL;i++){ if(i>=uNumLights) break; if(rr==PIXR-1 && i>=PIXLAST) break;
+      vec3 Lv=uLP[i].xyz-Pw; float d2=dot(Lv,Lv); vec3 L=Lv*inversesqrt(d2+0.0001);
+      float r=uLP[i].w; float at=clamp(1.0-d2/(r*r),0.0,1.0); at*=at;
+      float nl=max(dot(N,L),0.0); vec3 H=normalize(L+V);
+      xa+=uLC[i].rgb*(alb*nl+vec3(pow(max(dot(N,H),0.0),40.0))*0.4)*at; } }
+  col+=xa*0.000001;
+#endif
+  col+=pow(1.0-max(dot(N,V),0.0),3.0)*vec3(0.10,0.14,0.20)*rimK;
+  float fg=1.0-exp(-length(uCam-vW)*0.0085); col=mix(col,uFog,fg);
+  col=1.0-exp(-col*1.0); col=pow(col,vec3(0.4545));
+  gl_FragColor=vec4(col,1.0);
+}`;
+}
+// blob shadow: one soft dark disc on the ground under every instanced character, drawn at every tier
+const VS_BLOB = `
+attribute vec3 aPos; attribute vec4 aInst; uniform mat4 uVP; uniform float uScale;
+varying vec2 vUV; varying float vH;
+void main(){
+  float r=aInst.w; float h=max(aInst.y-r-(GY),0.0); float s=r*uScale*(1.0+0.10*h/max(r,0.01));
+  vUV=aPos.xz; vH=h/max(r*2.0,0.01);
+  gl_Position=uVP*vec4(aInst.x+aPos.x*s,GY+0.015,aInst.z+aPos.z*s,1.0); }`;
+const FS_BLOB = `varying vec2 vUV; varying float vH; uniform float uStrength;
+void main(){ float a=max(1.0-dot(vUV,vUV),0.0); a*=a; gl_FragColor=vec4(0.02,0.03,0.02,a*uStrength/(1.0+vH*0.5)); }`;
+const VS_PART = `
+attribute vec2 aCorner; attribute vec4 aSeed; uniform mat4 uProj; uniform float uTime; uniform vec2 uHalf; uniform vec2 uSize;
+varying vec2 vUV; varying vec3 vCol;
+void main(){
+  float d=4.0+aSeed.z*30.0; float ph=aSeed.w*6.2831853;
+  vec3 p=vec3((aSeed.x*2.0-1.0)*d*uHalf.x*1.15,(aSeed.y*2.0-1.0)*d*uHalf.y*1.15,-d);
+  p.xy+=vec2(sin(uTime*0.6+ph),cos(uTime*0.45+ph*1.7))*0.5;
+  vec4 c=uProj*vec4(p,1.0); float f=clamp(12.0/d,0.4,2.5);
+  c.xy+=aCorner*uSize*f*c.w; vUV=aCorner;
+  vCol=0.5+0.5*cos(6.2831853*(aSeed.w+vec3(0.0,0.33,0.67)));
+  gl_Position=c; }`;
+const FS_PART = `varying vec2 vUV; varying vec3 vCol; uniform float uInt;
+void main(){ float a=max(1.0-dot(vUV,vUV),0.0); a*=a; gl_FragColor=vec4(vCol*a*uInt,1.0); }`;
+function getProg(o){
+  const pp = (o.kind === 'scene' || o.kind === 'tex' || o.kind === 'skin') ? pixPlan(Math.max(1, o.maxL)) : null;
+  const key = [o.kind, o.inst?1:0, o.ground?1:0, o.maxL||0, o.lt == null ? '' : o.lt].join('_') + (pp ? '_px' + pp.PIXR + '_' + pp.PIXLAST : '');
+  let p = progCache[key]; if (p) return p;
+  if (o.kind === 'scene') { const d = { MAXL:Math.max(1,o.maxL), SHW:'0.884' }; if (o.inst) d.INSTANCED = 1; if (o.ground) d.GROUND = 1; if (pp) { d.PIXR = pp.PIXR; d.PIXLAST = pp.PIXLAST; }
+    p = link('scene', VS_SCENE, fsScene(), d); p.inst = !!o.inst; p.depthOnly = false; }
+  else if (o.kind === 'depth') { p = link('depth', VS_SCENE, 'void main(){}', { INSTANCED:1 }); p.inst = true; p.depthOnly = true; }
+  else if (o.kind === 'blob') { p = link('blob', VS_BLOB, FS_BLOB, { GY:GROUND_Y.toFixed(3) }); }
+  else if (o.kind === 'tex' || o.kind === 'skin') { const d = { MAXL:Math.max(1,o.maxL), SHW:'0.884' }; if (o.kind === 'tex') d.TEXTURED = 1; if (pp) { d.PIXR = pp.PIXR; d.PIXLAST = pp.PIXLAST; }
+    p = link(o.kind, o.kind === 'tex' ? VS_TEX : VS_SKIN, fsScene(), d); p.inst = false; p.depthOnly = false; }
+  else if (o.kind === 'skindepth') { p = link('skindepth', VS_SKIN, 'void main(){}', {}); p.depthOnly = true; }
+  else if (o.kind === 'skinblob') { p = link('skinblob', VS_BLOB, FS_BLOB, { GY:GROUND_Y.toFixed(3) }); }
+  else if (o.kind === 'layer') { p = link('layer', VS_LAYER, FS_LAYER, { LT:o.lt }); }
+  else { p = link('particles', VS_PART, FS_PART, {}); }
+  progCache[key] = p; return p;
+}
+function makeMesh(pos, idx){
+  const m = {}; m.vbo = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, m.vbo); gl.bufferData(gl.ARRAY_BUFFER, pos, gl.STATIC_DRAW);
+  m.ibo = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ibo); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
+  m.count = idx.length; m.tris = idx.length/3; return m; }
+function genSphere(lat, lon){ const v = [], ix = [];
+  for (let i = 0; i <= lat; i++) { const th = i*Math.PI/lat, st = Math.sin(th), ct = Math.cos(th);
+    for (let j = 0; j <= lon; j++) { const ph = j*2*Math.PI/lon, x = st*Math.cos(ph), z = st*Math.sin(ph); v.push(x,ct,z,x,ct,z); } }
+  for (let i = 0; i < lat; i++) for (let j = 0; j < lon; j++) { const a = i*(lon+1)+j, b = a+lon+1; ix.push(a,b,a+1,a+1,b,b+1); }
+  return makeMesh(new Float32Array(v), new Uint16Array(ix)); }
+function genCube(){ const v = [], ix = [], f = [[0,0,1],[0,0,-1],[1,0,0],[-1,0,0],[0,1,0],[0,-1,0]];
+  f.forEach((n,k) => { let u = cross3(n,[0,1,0]); if (Math.hypot(u[0],u[1],u[2]) < 0.1) u = cross3(n,[1,0,0]); u = norm3(u); const w = cross3(n,u);
+    [[-1,-1],[1,-1],[1,1],[-1,1]].forEach(c => v.push(0.6*(n[0]+u[0]*c[0]+w[0]*c[1]),0.6*(n[1]+u[1]*c[0]+w[1]*c[1]),0.6*(n[2]+u[2]*c[0]+w[2]*c[1]),n[0],n[1],n[2]));
+    const b = k*4; ix.push(b,b+1,b+2,b,b+2,b+3); });
+  return makeMesh(new Float32Array(v), new Uint16Array(ix)); }
+function genCone(seg){ const v = [], ix = [];
+  for (let i = 0; i < seg; i++) { const a0 = i*2*Math.PI/seg, a1 = (i+1)*2*Math.PI/seg, am = (a0+a1)/2, nx = Math.cos(am)*0.894, nz = Math.sin(am)*0.894, b = v.length/6;
+    v.push(0,1,0,nx,0.447,nz, Math.cos(a0),-1,Math.sin(a0),Math.cos(a0)*0.894,0.447,Math.sin(a0)*0.894, Math.cos(a1),-1,Math.sin(a1),Math.cos(a1)*0.894,0.447,Math.sin(a1)*0.894); ix.push(b,b+1,b+2); }
+  const c = v.length/6; v.push(0,-1,0,0,-1,0);
+  for (let i = 0; i < seg; i++) { const q = i*2*Math.PI/seg, r = (i+1)*2*Math.PI/seg, bb = v.length/6; v.push(Math.cos(q),-1,Math.sin(q),0,-1,0,Math.cos(r),-1,Math.sin(r),0,-1,0); ix.push(c,bb+1,bb); }
+  return makeMesh(new Float32Array(v), new Uint16Array(ix)); }
+function genTorus(su, sv){ const v = [], ix = [], R = 0.7, r = 0.3;
+  for (let i = 0; i <= su; i++) { const u = i*2*Math.PI/su; for (let j = 0; j <= sv; j++) { const w = j*2*Math.PI/sv, cx = Math.cos(u), cz = Math.sin(u);
+    v.push((R+r*Math.cos(w))*cx, r*Math.sin(w), (R+r*Math.cos(w))*cz, Math.cos(w)*cx, Math.sin(w), Math.cos(w)*cz); } }
+  for (let i = 0; i < su; i++) for (let j = 0; j < sv; j++) { const a = i*(sv+1)+j, b = a+sv+1; ix.push(a,b,a+1,a+1,b,b+1); }
+  return makeMesh(new Float32Array(v), new Uint16Array(ix)); }
+function genQuad(){ return makeMesh(new Float32Array([-1,-1,0,0,0,1, 1,-1,0,0,0,1, -1,1,0,0,0,1, 1,1,0,0,0,1]), new Uint16Array([0,1,2,2,1,3])); }
+function bindMesh(m){ gl.bindBuffer(gl.ARRAY_BUFFER, m.vbo); gl.vertexAttribPointer(0,3,gl.FLOAT,false,24,0); gl.vertexAttribPointer(1,3,gl.FLOAT,false,24,12); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ibo); }
+function setAttribs(mask){ for (let i = 0; i < 5; i++) { if (mask & (1<<i)) gl.enableVertexAttribArray(i); else gl.disableVertexAttribArray(i); } }
+
+// individual-draw mesh types, in draw order: sphere 768, torus 768, cube 12, cone 32, quad 2 triangles
+const TYPE_TRIS = [768, 768, 12, 32, 2];
+const INST_TRIS = 10000; // one instanced sphere = 50 x 100 x 2 triangles
+const BLOB_TRIS = 2;     // one blob quad per character
+const CHAR_TRIS = INST_TRIS + BLOB_TRIS;
+function initResources(){
+  progCache = {}; G = {}; C.alloc = [];
+  G.types = [genSphere(16,24), genTorus(24,16), genCube(), genCone(16), genQuad()];
+  G.types.forEach((m,i) => { if (m.tris !== TYPE_TRIS[i]) throw new Error('mesh type ' + i + ' has ' + m.tris + ' tris, expected ' + TYPE_TRIS[i]); });
+  G.instMesh = genSphere(50,100); if (G.instMesh.tris !== INST_TRIS) throw new Error('instanced mesh tri count ' + G.instMesh.tris);
+  G.ground = makeMesh(new Float32Array([-300,GROUND_Y,100,0,1,0, 300,GROUND_Y,100,0,1,0, -300,GROUND_Y,-500,0,1,0, 300,GROUND_Y,-500,0,1,0]), new Uint16Array([0,1,2,2,1,3]));
+  G.blobQuad = makeMesh(new Float32Array([-1,0,-1,0,1,0, 1,0,-1,0,1,0, -1,0,1,0,1,0, 1,0,1,0,1,0]), new Uint16Array([0,2,1,1,2,3]));
+  G.corner = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, G.corner); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1,1,-1,-1,1,1,1]), gl.STATIC_DRAW);
+  G.ident = new Float32Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]);
+  G.applied = null; G.inst = null; G.indiv = null; G.part = null; G.prog = null;
+  resetShadowFx();
+  gameInit(); // game layer meshes (textures, layers and characters are built by gameSync from QUALITY)
+}
+
+// ---------- scene plan: exact draw / triangle accounting ----------
+// Main camera pass = 1 ground draw (2 tris) + 1 instanced draw (K characters x 10,000 tris) + 1 instanced blob-shadow draw (K x 2 tris)
+// + I individual draws + 1 particle draw. draws = 1 + 1 + 1 + I + 1 (particles on); geometry tris = 2 + K*10002 + sum(individual tris). Particle quads (2 tris each) and
+// shadow-pass triangles are counted and reported SEPARATELY and are not part of the 4,000,000.
+function solveIndiv(I, X){
+  if (X % 2) return null;
+  const e = (X/2) % 2, I2 = I - e, X2 = X - 2*e; if (I2 < 0) return null;
+  const r = X2 - 12*I2; if (r < 0) return null; // 756*m + 20*c = r  (m big meshes of 768, c cones, rest cubes)
+  let best = null, target = I2*0.45;
+  for (let m = 0; m <= I2; m++) { const rem = r - 756*m; if (rem < 0) break; if (rem % 20) continue; const c = rem/20, b = I2 - m - c; if (b < 0) continue;
+    if (!best || Math.abs(m - target) < Math.abs(best.m - target)) best = { m, c, b }; }
+  if (!best) return null;
+  const sph = Math.ceil(best.m/2), tor = best.m - sph;
+  return { counts:[sph, tor, best.b, best.c, e] };
+}
+function planScene(D, T, P){
+  const I = D - 3 - (P > 0 ? 1 : 0); if (I < 0) throw new Error('draws too low for plan'); // ground + instanced characters + blobs (+ particles)
+  const base = Math.floor((T - 2) / 2 / CHAR_TRIS);
+  for (let off = 0; off <= base + 5; off++) for (const k of (off ? [base-off, base+off] : [base])) {
+    if (k < 0) continue; const X = T - 2 - k*CHAR_TRIS; if (X < 0) continue;
+    const r = solveIndiv(I, X); if (r) return { K:k, I, counts:r.counts };
+  }
+  throw new Error('No exact plan for draws=' + D + ' tris=' + T);
+}
+function scatter(n, cov, seed){
+  const rnd = mulberry32(seed), tx = Math.tan(FOVY/2)*(W/H), ty = Math.tan(FOVY/2), focal = (H/2)/Math.tan(FOVY/2);
+  const rPx = Math.sqrt(cov*W*H/(Math.PI*Math.max(1,n))), cp = Math.cos(PITCH), sp = Math.sin(PITCH), out = new Float32Array(n*8);
+  for (let i = 0; i < n; i++) { const d = 6 + rnd()*26, u = (rnd()*2-1)*1.08, v = (rnd()*2-1)*1.08, cx = u*d*tx, cy = v*d*ty, r = rPx*d/focal;
+    let wy = cy*cp - d*sp; const wz = -cy*sp - d*cp; if (wy < GROUND_Y + r) wy = GROUND_Y + r;
+    const c = hsv(rnd(), 0.45+0.35*rnd(), 0.55+0.4*rnd()), o = i*8;
+    out[o]=cx; out[o+1]=wy; out[o+2]=wz; out[o+3]=r; out[o+4]=c[0]; out[o+5]=c[1]; out[o+6]=c[2]; out[o+7]=rnd(); }
+  return out; }
+function genLights(){
+  const rnd = mulberry32(777), a = [], tx = Math.tan(FOVY/2)*(W/H), ty = Math.tan(FOVY/2), cp = Math.cos(PITCH), sp = Math.sin(PITCH);
+  for (let i = 0; i < 128; i++) { const d = 5 + rnd()*26, u = rnd()*2-1, v = rnd()*2-1, cx = u*d*tx, cy = v*d*ty;
+    const wy = cy*cp - d*sp, wz = -cy*sp - d*cp, c = hsv(rnd(), 0.55+0.4*rnd(), 1);
+    a.push({ x:cx, y:Math.max(wy, GROUND_Y+1.2), z:wz, sp:0.3+rnd()*0.7, ph:rnd()*6.28, c }); }
+  return a; }
+const lpArr = new Float32Array(128*4), lcArr = new Float32Array(128*4);
+function updateLights(n, time){
+  const k = n <= 3 ? 1.0 : 1.8/Math.sqrt(n);
+  for (let i = 0; i < n; i++) { const L = LIGHTS[i], o = i*4;
+    lpArr[o] = L.x + Math.sin(time*L.sp+L.ph)*3; lpArr[o+1] = Math.max(L.y + Math.sin(time*L.sp*1.3+L.ph*2)*1.5, GROUND_Y+0.8); lpArr[o+2] = L.z + Math.cos(time*L.sp+L.ph)*3; lpArr[o+3] = 14;
+    lcArr[o] = L.c[0]*k; lcArr[o+1] = L.c[1]*k; lcArr[o+2] = L.c[2]*k; lcArr[o+3] = 1; }
+}
+
+
+// =====================================================================================
+// GAME LAYER, GL side (game-scene.html only). Everything is procedural STAND-IN art of realistic size.
+//  * Textured materials: per material one color (sRGB) + one tangent-space normal texture, RGBA8, full mip chain, trilinear
+//    (+4x anisotropic when available). Sizes 2048/1024/512/256. Drawn on instanced rock props (768 tris each), one draw per material.
+//  * See-through layers: smoke sheets, water planes, glass panes, foliage card clusters (48 cards). Alpha blended, depthWrite OFF,
+//    depth test ON, sorted back to front by distance from the camera EVERY frame, one draw per layer.
+//  * Characters: a 56-bone humanoid skeleton, about 12k triangles, 4 bone slots per vertex (2 non-zero), skinned in the vertex
+//    shader from an RGBA32F bone texture (texelFetch). A procedural walk cycle recomputes all 56 bone matrices per character on the
+//    CPU every frame and uploads them. Characters cast shadows into the shadow maps and get a blob shadow (Art floor: nothing floats).
+//  * Counted per frame by the GL wrappers under game_* (kept separate from the budget-scene counters, which still check exactly).
+// =====================================================================================
+function buildSkeleton(){
+  const B = [], add = (name, parent, head, tail, r, seg, rings, role, side, fi) => { B.push({ name, parent, head, tail, r, seg, rings, role, side:side || 0, fi:fi || 0 }); return B.length - 1; };
+  const root = add('root', -1, [0,0,0], null, 0, 0, 0, 'root');
+  const hips = add('hips', root, [0,0.95,0], [0,1.05,0], 0.15, 20, 10, 'hips');
+  const s1 = add('spine1', hips, [0,1.05,0], [0,1.18,0], 0.14, 20, 10, 'spine');
+  const s2 = add('spine2', s1, [0,1.18,0], [0,1.32,0], 0.15, 20, 10, 'spine');
+  const ch = add('chest', s2, [0,1.32,0], [0,1.45,0], 0.16, 20, 10, 'spine');
+  const nk = add('neck', ch, [0,1.45,0], [0,1.55,0], 0.055, 20, 10, 'neck');
+  const hd = add('head', nk, [0,1.55,0], [0,1.80,0], 0.105, 20, 10, 'head');
+  add('jaw', hd, [0,1.59,0.02], [0,1.60,0.10], 0.035, 20, 10, 'jaw');
+  add('eye.L', hd, [0.035,1.67,0.085], [0.035,1.67,0.105], 0.016, 8, 2, 'eye', 1);
+  add('eye.R', hd, [-0.035,1.67,0.085], [-0.035,1.67,0.105], 0.016, 8, 2, 'eye', -1);
+  for (const s of [1, -1]) { const S = s > 0 ? '.L' : '.R';
+    const cl = add('clavicle'+S, ch, [s*0.03,1.42,0], [s*0.18,1.43,0], 0.05, 20, 10, 'clav', s);
+    const ua = add('upperarm'+S, cl, [s*0.19,1.42,0], [s*0.22,1.14,0], 0.048, 20, 10, 'upperarm', s);
+    const fa = add('forearm'+S, ua, [s*0.22,1.14,0], [s*0.23,0.88,0], 0.04, 20, 10, 'forearm', s);
+    const ha = add('hand'+S, fa, [s*0.23,0.88,0], [s*0.235,0.80,0], 0.035, 20, 10, 'hand', s);
+    for (let f = 0; f < 5; f++) { const z = -0.03 + f*0.015, x0 = s*(f === 0 ? 0.215 : 0.235), len = f === 0 ? 0.03 : 0.028; let par = ha, y = 0.80;
+      for (let p = 0; p < 3; p++) { const ty = y - len*(1 - p*0.15); par = add('finger' + f + '.' + (p+1) + S, par, [x0,y,z], [x0,ty,z], 0.009 - p*0.001, 8, 3, 'finger', s, f); y = ty; } }
+    const th = add('thigh'+S, hips, [s*0.09,0.95,0], [s*0.10,0.52,0], 0.075, 20, 10, 'thigh', s);
+    const sh = add('shin'+S, th, [s*0.10,0.52,0], [s*0.10,0.09,0], 0.055, 20, 10, 'shin', s);
+    const ft = add('foot'+S, sh, [s*0.10,0.09,0], [s*0.10,0.04,0.13], 0.045, 20, 10, 'foot', s);
+    add('toe'+S, ft, [s*0.10,0.04,0.13], [s*0.10,0.03,0.20], 0.03, 20, 10, 'toe', s);
+  }
+  return B; }
+const SKEL = buildSkeleton();
+const UVS = { 2048:3, 1024:2, 512:1.5, 256:1 };
+const PAT = {}; // CPU pixel data per texture size, generated once and reused for every material of that size
+function tileNoise(N, cells, seed){ const rnd = mulberry32(seed), g = new Float32Array(cells*cells); for (let i = 0; i < g.length; i++) g[i] = rnd();
+  const out = new Float32Array(N*N), sc = cells/N;
+  for (let y = 0; y < N; y++) { const fy = y*sc, iy = Math.floor(fy), ty = fy - iy, sy = ty*ty*(3-2*ty), y0 = (iy % cells)*cells, y1 = ((iy+1) % cells)*cells;
+    for (let x = 0; x < N; x++) { const fx = x*sc, ix = Math.floor(fx), tx = fx - ix, sx = tx*tx*(3-2*tx), x0 = ix % cells, x1 = (ix+1) % cells;
+      const a = g[y0+x0], b = g[y0+x1], c = g[y1+x0], d = g[y1+x1], top = a + (b-a)*sx; out[y*N+x] = top + ((c + (d-c)*sx) - top)*sy; } }
+  return out; }
+function pattern(N){ if (PAT[N]) return PAT[N];
+  const h = new Float32Array(N*N); let amp = 1, tot = 0;
+  for (let o = 0, cells = 8; o < 4 && cells <= N; o++, cells *= 2) { const n = tileNoise(N, cells, 1000 + N + o); for (let i = 0; i < h.length; i++) h[i] += n[i]*amp; tot += amp; amp *= 0.5; }
+  const bw = N/8, col = new Uint8Array(N*N*4), nrm = new Uint8Array(N*N*4);
+  for (let y = 0; y < N; y++) { const row = Math.floor(y/bw), my = Math.min(y % bw, bw - y % bw);
+    for (let x = 0; x < N; x++) { const i = y*N + x, bx = (x + (row % 2)*bw/2) % N, mx = Math.min(bx % bw, bw - bx % bw), m = Math.min(mx, my)/(bw*0.06), mort = m < 1 ? 1 - m : 0;
+      const v = h[i]/tot*(1 - 0.6*mort) - 0.25*mort; h[i] = v; const o = i*4;
+      col[o] = Math.max(0, Math.min(255, 70 + 150*v)); col[o+1] = Math.max(0, Math.min(255, 64 + 135*v)); col[o+2] = Math.max(0, Math.min(255, 55 + 115*v)); col[o+3] = 255; } }
+  const k = N*0.04;
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const i = y*N + x, dx = (h[y*N + (x+1) % N] - h[y*N + (x+N-1) % N])*k, dy = (h[((y+1) % N)*N + x] - h[((y+N-1) % N)*N + x])*k, l = Math.hypot(dx, dy, 1), o = i*4;
+    nrm[o] = (-dx/l*0.5 + 0.5)*255; nrm[o+1] = (-dy/l*0.5 + 0.5)*255; nrm[o+2] = (1/l*0.5 + 0.5)*255; nrm[o+3] = 255; }
+  return (PAT[N] = { col, nrm }); }
+function smokeData(N){ const a = tileNoise(N, 8, 77), b = tileNoise(N, 32, 78), d = new Uint8Array(N*N*4);
+  for (let i = 0; i < N*N; i++) { const v = Math.max(0, Math.min(1, (a[i]*0.7 + b[i]*0.3 - 0.3)*1.8)); d[i*4] = d[i*4+1] = d[i*4+2] = 255; d[i*4+3] = v*255; } return d; }
+function foliageData(N){ const d = new Uint8Array(N*N*4), rnd = mulberry32(55);
+  for (let k = 0; k < 70; k++) { const cx = rnd()*N, cy = N*0.1 + rnd()*N*0.85, rx = N*(0.04 + rnd()*0.05), ry = rx*(0.4 + rnd()*0.3), an = rnd()*Math.PI, ca = Math.cos(an), sa = Math.sin(an), g = 0.35 + rnd()*0.4;
+    for (let y = Math.max(0, Math.floor(cy - rx)); y < Math.min(N, Math.ceil(cy + rx)); y++) for (let x = Math.max(0, Math.floor(cx - rx)); x < Math.min(N, Math.ceil(cx + rx)); x++) {
+      const px = x - cx, py = y - cy, u = (px*ca + py*sa)/rx, v = (-px*sa + py*ca)/ry; if (u*u + v*v > 1) continue; const o = (y*N + x)*4;
+      d[o] = 20 + 40*g; d[o+1] = 60 + 120*g; d[o+2] = 20 + 30*g; d[o+3] = 255; } }
+  return d; }
+function makeTex(s, data){ const g = G.game, t = gl.createTexture(), lv = Math.floor(Math.log2(s)) + 1; gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texStorage2D(gl.TEXTURE_2D, lv, gl.RGBA8, s, s); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, s, s, gl.RGBA, gl.UNSIGNED_BYTE, data); gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+  if (g.anisoExt && g.aniso > 1) gl.texParameterf(gl.TEXTURE_2D, g.anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, g.aniso);
+  g.texAllocs = (g.texAllocs || 0) + 1; return t; }
+function buildSkinMesh(){ const P = [], J = [], Wt = [], I = [];
+  SKEL.forEach((b, bi) => { if (!b.tail) return;
+    const h = b.head, t = b.tail, a = [t[0]-h[0], t[1]-h[1], t[2]-h[2]], L = Math.hypot(a[0], a[1], a[2]), d = [a[0]/L, a[1]/L, a[2]/L];
+    const u = norm3(Math.abs(d[1]) < 0.9 ? cross3(d, [0,1,0]) : cross3(d, [1,0,0])), w = cross3(d, u), S = b.seg, R = b.rings, par = b.parent > 0 ? b.parent : bi, base = P.length/6;
+    for (let k = 0; k <= R; k++) { const tt = k/R, wp = tt < 0.3 ? 0.5*(1 - tt/0.3) : 0, rr = b.r*(1 - 0.12*tt);
+      for (let j = 0; j <= S; j++) { const an = j/S*Math.PI*2, ca = Math.cos(an), sa = Math.sin(an), n = [u[0]*ca + w[0]*sa, u[1]*ca + w[1]*sa, u[2]*ca + w[2]*sa];
+        P.push(h[0] + a[0]*tt + n[0]*rr, h[1] + a[1]*tt + n[1]*rr, h[2] + a[2]*tt + n[2]*rr, n[0], n[1], n[2]); J.push(bi, par, 0, 0); Wt.push(1 - wp, wp, 0, 0); } }
+    for (let k = 0; k < R; k++) for (let j = 0; j < S; j++) { const a0 = base + k*(S+1) + j, b0 = a0 + S + 1; I.push(a0, a0+1, b0, a0+1, b0+1, b0); }
+    const c0 = P.length/6; P.push(h[0] - d[0]*b.r*0.5, h[1] - d[1]*b.r*0.5, h[2] - d[2]*b.r*0.5, -d[0], -d[1], -d[2]); J.push(bi, par, 0, 0); Wt.push(0.5, 0.5, 0, 0);
+    const c1 = P.length/6; P.push(t[0] + d[0]*b.r*0.4, t[1] + d[1]*b.r*0.4, t[2] + d[2]*b.r*0.4, d[0], d[1], d[2]); J.push(bi, bi, 0, 0); Wt.push(1, 0, 0, 0);
+    const last = base + R*(S+1); for (let j = 0; j < S; j++) { I.push(c0, base+j+1, base+j); I.push(c1, last+j, last+j+1); }
+  });
+  const m = makeMesh(new Float32Array(P), new Uint16Array(I));
+  m.jbo = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, m.jbo); gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(J), gl.STATIC_DRAW);
+  m.wbo = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, m.wbo); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(Wt), gl.STATIC_DRAW);
+  m.verts = P.length/6; return m; }
+function buildRock(){ const lat = 16, lon = 24, V = [], I = [], rnd = mulberry32(31), bump = [];
+  for (let k = 0; k < 6; k++) bump.push([norm3([rnd()*2-1, rnd()*2-1, rnd()*2-1]), 0.08 + rnd()*0.1]);
+  for (let i = 0; i <= lat; i++) { const th = i*Math.PI/lat, st = Math.sin(th), ct = Math.cos(th);
+    for (let j = 0; j <= lon; j++) { const ph = j*2*Math.PI/lon, n = [st*Math.cos(ph), ct, st*Math.sin(ph)]; let r = 1;
+      bump.forEach(([bd, a]) => { r += a*Math.pow(Math.max(0, n[0]*bd[0] + n[1]*bd[1] + n[2]*bd[2]), 3); }); if (n[1] < -0.3) r *= 0.9;
+      V.push(n[0]*r, n[1]*r, n[2]*r, n[0], n[1], n[2], j/lon*2, i/lat, -Math.sin(ph), 0, Math.cos(ph), 1); } }
+  for (let i = 0; i < lat; i++) for (let j = 0; j < lon; j++) { const a = i*(lon+1) + j, b = a + lon + 1; I.push(a, b, a+1, a+1, b, b+1); }
+  const m = {}; m.vbo = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, m.vbo); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(V), gl.STATIC_DRAW);
+  m.ibo = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ibo); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(I), gl.STATIC_DRAW); m.count = I.length; m.tris = I.length/3; return m; }
+function gameInit(){
+  const g = G.game = { bonesPerChar:SKEL.length, texPool:new Map(), mats:[], props:null, chars:null, layers:[], layerTex:{}, boneTex:null, texMBLive:0, aniso:0, layerInfo:null };
+  const ext = gl.getExtension('EXT_texture_filter_anisotropic'); if (ext) { g.anisoExt = ext; g.aniso = Math.min(4, gl.getParameter(ext.MAX_TEXTURE_MAX_ANISOTROPY_EXT)); }
+  g.skin = buildSkinMesh(); g.rock = buildRock(); g.quad = genQuad(); g.blobBuf = gl.createBuffer();
+  if (g.skin.tris < 5000 || g.skin.tris > 15000) throw new Error('character mesh has ' + g.skin.tris + ' tris (want 5k-15k)');
+}
+function syncTextures(t){ const g = G.game, mp = materialPlan(t), want = [];
+  TEX_SIZES.forEach(s => { for (let i = 0; i < mp.mats[s]; i++) want.push(s + '_' + i); });
+  for (const [k, m] of g.texPool) if (!want.includes(k)) { gl.deleteTexture(m.alb); gl.deleteTexture(m.nrm); g.texPool.delete(k); }
+  g.mats = want.map(k => { let m = g.texPool.get(k); if (!m) { const s = +k.split('_')[0], i = +k.split('_')[1], p = pattern(s), rnd = mulberry32(s*31 + i*7 + 3);
+    m = { key:k, size:s, alb:makeTex(s, p.col), nrm:makeTex(s, p.nrm), tint:hsv(rnd(), 0.2 + 0.3*rnd(), 0.85 + 0.15*rnd()), uv:[rnd(), rnd()] }; g.texPool.set(k, m); } return m; });
+  if (g.props) gl.deleteBuffer(g.props.buf); g.props = null; if (!mp.props) return;
+  const n = mp.props, sc = scatter(n, 0.35, 5151), order = [...Array(n).keys()].sort((a,b) => sc[b*8+3] - sc[a*8+3]), inst = new Float32Array(n*8), nm = g.mats.length, per = [], start = [0];
+  for (let k = 0; k < nm; k++) per.push(Math.floor(n/nm) + (k < n % nm ? 1 : 0)); per.forEach((c,k) => start.push(start[k] + c));
+  order.forEach((src, dst) => { const r = sc[src*8+3]*1.6, q = dst*8; inst[q] = sc[src*8]; inst[q+1] = GROUND_Y + r*0.55; inst[q+2] = sc[src*8+2]; inst[q+3] = r;
+    inst[q+4] = sc[src*8+7]*6.2831853; inst[q+5] = sc[src*8+4]; inst[q+6] = sc[src*8+5]; inst[q+7] = sc[src*8+6]; });
+  const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, inst, gl.STATIC_DRAW); g.props = { buf, n, per, start }; }
+function quadCover(vp, c, r, u){ let x0 = 1, x1 = -1, y0 = 1, y1 = -1;
+  for (const [a, b] of [[-1,-1],[1,-1],[-1,1],[1,1]]) { const p = [c[0] + r[0]*a + u[0]*b, c[1] + r[1]*a + u[1]*b, c[2] + r[2]*a + u[2]*b];
+    const w = Math.max(0.05, vp[3]*p[0] + vp[7]*p[1] + vp[11]*p[2] + vp[15]), x = (vp[0]*p[0] + vp[4]*p[1] + vp[8]*p[2] + vp[12])/w, y = (vp[1]*p[0] + vp[5]*p[1] + vp[9]*p[2] + vp[13])/w;
+    x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+  const cx = Math.max(0, Math.min(1, x1) - Math.max(-1, x0)), cy = Math.max(0, Math.min(1, y1) - Math.max(-1, y0)); return cx*cy/4; }
+function syncLayers(n){ const g = G.game; if (g.layerBuf) { gl.deleteBuffer(g.layerBuf); g.layerBuf = null; } g.layers = []; g.layerInfo = null; if (n <= 0) return;
+  if (!g.layerTex.smoke) { g.layerTex.smoke = makeTex(512, smokeData(512)); g.layerTex.foliage = makeTex(512, foliageData(512)); }
+  const mix = layerMix(n), types = []; ['smoke','water','glass','foliage'].forEach((tp, ti) => { for (let i = 0; i < mix[tp]; i++) types.push(ti); });
+  const rnd = mulberry32(2024); for (let i = types.length - 1; i > 0; i--) { const j = Math.floor(rnd()*(i+1)); const x = types[i]; types[i] = types[j]; types[j] = x; }
+  const tx = Math.tan(FOVY/2)*(W/H), ty = Math.tan(FOVY/2), cp = Math.cos(PITCH), sp = Math.sin(PITCH), at = (u, v, d) => { const cx = u*d*tx, cy = v*d*ty; return [cx, cy*cp - d*sp, -cy*sp - d*cp]; };
+  const vp0 = mul(camProj, lookAt([0,0,0], [0,-sp,-cp], [0,1,0])), cards = []; let wk = 0, cover = 0;
+  types.forEach((ti, i) => { const d = 5 + 29*(i + 0.5)/types.length + (rnd() - 0.5)*0.8, L = { type:ti, cards:0, first:0, cover:0 };
+    if (ti === 0) { L.c = at(rnd()*0.6 - 0.3, rnd()*0.5 - 0.35, d); L.r = [0.30*d,0,0]; L.u = [0,0.32*d,0]; L.cover = quadCover(vp0, L.c, L.r, L.u); }
+    else if (ti === 1) { L.c = [0, GROUND_Y + 0.05 + 0.012*(wk++), -d]; L.r = [0.45*d,0,0]; L.u = [0,0,0.3*d]; L.cover = quadCover(vp0, L.c, L.r, L.u); }
+    else if (ti === 2) { L.c = at(rnd()*1.2 - 0.6, rnd()*0.4 - 0.2, d); L.r = [0.11*d,0,0]; L.u = [0,0.2*d,0]; L.cover = quadCover(vp0, L.c, L.r, L.u); }
+    else { const a = at(0, 0, d); L.c = [a[0], GROUND_Y, a[2]]; L.r = [0,0,0]; L.u = [0,0,0]; L.first = cards.length/8; L.cards = GAME_BASE.cardsPerFoliage;
+      for (let k = 0; k < L.cards; k++) { const s = 0.6 + rnd()*0.9, ox = (rnd()*2 - 1)*0.26*d, oz = (rnd()*2 - 1)*1.5; cards.push(ox, s, oz, s, rnd()*6.2831853, rnd()*6.2831853, 0.75 + 0.25*rnd(), 0);
+        L.cover += quadCover(vp0, [L.c[0] + ox, L.c[1] + s, L.c[2] + oz], [s,0,0], [0,s,0]); } }
+    cover += L.cover; g.layers.push(L); });
+  if (cards.length) { g.layerBuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, g.layerBuf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(cards), gl.STATIC_DRAW); }
+  g.layerInfo = { total:n, by_type:mix, foliage_cards:cards.length/8, est_overdraw_screens:Math.round(cover*100)/100,
+    overdraw_note:'estimate: sum over layers of the clipped screen bounding box of each sheet/card (foliage cards are partly transparent, so their real covered area is lower)' }; }
+function syncChars(n){ const g = G.game; if (g.boneTex) { gl.deleteTexture(g.boneTex); g.boneTex = null; } g.chars = null; if (n <= 0) return;
+  const rnd = mulberry32(8080), F = () => new Float32Array(n), ch = { n, cx:F(), cz:F(), rad:F(), th0:F(), av:F(), cad:F(), ph:F(), seed:F(), tint:new Float32Array(n*3), blob:new Float32Array(n*4) };
+  const tx = Math.tan(FOVY/2)*(W/H);
+  for (let c = 0; c < n; c++) { const d = 7 + rnd()*16, u = (rnd()*2 - 1)*0.75; ch.cx[c] = u*d*tx; ch.cz[c] = -d; ch.rad[c] = 0.8 + rnd()*1.4; ch.th0[c] = rnd()*6.2831853;
+    ch.av[c] = (rnd() < 0.5 ? -1 : 1)*(1.3/ch.rad[c])*(0.8 + 0.4*rnd()); ch.cad[c] = 0.9 + rnd()*0.3; ch.ph[c] = rnd()*6.2831853; ch.seed[c] = rnd()*100;
+    ch.tint.set(hsv(rnd(), 0.35 + 0.3*rnd(), 0.55 + 0.35*rnd()), c*3); }
+  ch.bones = new Float32Array(n*SKEL.length*16); ch.world = new Float32Array(SKEL.length*16); ch.loc = new Float32Array(16);
+  const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, SKEL.length*4, n);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  g.boneTex = t; g.chars = ch; }
+function gameSync(Qn){ const g = G.game; if (!g) return;
+  if (g.k_tex !== Qn.texLoad) { syncTextures(Qn.texLoad); g.k_tex = Qn.texLoad; }
+  if (g.k_lay !== Qn.layers) { syncLayers(Qn.layers); g.k_lay = Qn.layers; }
+  if (g.k_chr !== Qn.chars) { syncChars(Qn.chars); g.k_chr = Qn.chars; }
+  if (g.props) getProg({ kind:'tex', maxL:Qn.lights });
+  if (g.chars) { getProg({ kind:'skin', maxL:Qn.lights }); getProg({ kind:'skindepth' }); getProg({ kind:'skinblob' }); }
+  if (g.layers.length) for (let t = 0; t < 4; t++) getProg({ kind:'layer', lt:t });
+  g.texMBLive = texInfo().total_mb; }
+function setTRS(o, tx, ty, tz, rx, ry, rz){ const ca = Math.cos(rx), sa = Math.sin(rx), cb = Math.cos(ry), sb = Math.sin(ry), cc = Math.cos(rz), sc = Math.sin(rz); // R = Rz*Ry*Rx
+  o[0] = cb*cc; o[1] = cb*sc; o[2] = -sb; o[3] = 0; o[4] = cc*sb*sa - sc*ca; o[5] = sc*sb*sa + cc*ca; o[6] = cb*sa; o[7] = 0;
+  o[8] = cc*sb*ca + sc*sa; o[9] = sc*sb*ca - cc*sa; o[10] = cb*ca; o[11] = 0; o[12] = tx; o[13] = ty; o[14] = tz; o[15] = 1; }
+function mulInto(o, oo, a, ao, b, bo){ for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) o[oo + c*4 + r] = a[ao + r]*b[bo + c*4] + a[ao + 4 + r]*b[bo + c*4 + 1] + a[ao + 8 + r]*b[bo + c*4 + 2] + a[ao + 12 + r]*b[bo + c*4 + 3]; }
+const EUL = [0, 0, 0];
+function boneEuler(b, ph, t, sd){ const s = b.side, sp = Math.sin(ph), off = s > 0 ? 0 : Math.PI; let x = 0, y = 0, z = 0;
+  switch (b.role) {
+    case 'hips': y = 0.12*sp; break; case 'spine': y = -0.05*sp; x = 0.03; break;
+    case 'neck': y = 0.15*Math.sin(t*0.4 + sd); break; case 'head': y = 0.25*Math.sin(t*0.4 + sd); x = 0.08*Math.sin(t*0.7 + sd); break;
+    case 'jaw': x = 0.12*(0.5 + 0.5*Math.sin(t*7 + sd)); break; case 'eye': y = 0.2*Math.sin(t*1.1 + sd); break;
+    case 'clav': z = 0.03*sp*s; break; case 'upperarm': x = -0.35*sp*s; z = s*0.08; break; case 'forearm': x = -0.25 - 0.15*sp*s; break;
+    case 'hand': x = 0.1*Math.sin(t*2 + sd); break; case 'finger': x = -(0.2 + 0.25*(0.5 + 0.5*Math.sin(t*1.5 + sd + b.fi))); break;
+    case 'thigh': x = 0.45*sp*s; break; case 'shin': x = -0.35*(1 + Math.sin(ph + off + 1.2)); break;
+    case 'foot': x = 0.2*Math.sin(ph + off + 1); break; case 'toe': x = 0.15*Math.max(0, Math.sin(ph + off + 2)); break; }
+  EUL[0] = x; EUL[1] = y; EUL[2] = z; return EUL; }
+function gameAnimate(time){ const g = G.game; if (!g || !g.chars) return; const ch = g.chars, NB = SKEL.length, Wm = ch.world, Lm = ch.loc, out = ch.bones;
+  for (let c = 0; c < ch.n; c++) { const th = ch.th0[c] + time*ch.av[c], x = ch.cx[c] + Math.cos(th)*ch.rad[c], z = ch.cz[c] + Math.sin(th)*ch.rad[c];
+    const hd = Math.atan2(-Math.sin(th)*ch.av[c], Math.cos(th)*ch.av[c]), ph = time*6.2831853*ch.cad[c] + ch.ph[c], sd = ch.seed[c];
+    ch.blob[c*4] = x; ch.blob[c*4+1] = GROUND_Y + 0.42; ch.blob[c*4+2] = z; ch.blob[c*4+3] = 0.42;
+    for (let b = 0; b < NB; b++) { const bn = SKEL[b];
+      if (b === 0) { setTRS(Lm, x, GROUND_Y + 0.035*Math.abs(Math.sin(ph)) - 0.02, z, 0, hd, 0); Wm.set(Lm, 0); }
+      else { const P = SKEL[bn.parent], e = boneEuler(bn, ph, time, sd); setTRS(Lm, bn.head[0] - P.head[0], bn.head[1] - P.head[1], bn.head[2] - P.head[2], e[0], e[1], e[2]); mulInto(Wm, b*16, Wm, bn.parent*16, Lm, 0); }
+      const o = (c*NB + b)*16, w = b*16, h = bn.head; for (let k = 0; k < 12; k++) out[o+k] = Wm[w+k]; // skin = world x T(-bind head)
+      out[o+12] = Wm[w+12] - (Wm[w]*h[0] + Wm[w+4]*h[1] + Wm[w+8]*h[2]); out[o+13] = Wm[w+13] - (Wm[w+1]*h[0] + Wm[w+5]*h[1] + Wm[w+9]*h[2]);
+      out[o+14] = Wm[w+14] - (Wm[w+2]*h[0] + Wm[w+6]*h[1] + Wm[w+10]*h[2]); out[o+15] = 1; } }
+  gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, g.boneTex); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, NB*4, ch.n, gl.RGBA, gl.FLOAT, out);
+  gl.bindBuffer(gl.ARRAY_BUFFER, g.blobBuf); gl.bufferData(gl.ARRAY_BUFFER, ch.blob, gl.DYNAMIC_DRAW); g.boneUploads = (g.boneUploads || 0) + 1; }
+function drawChars(p, main){ const g = G.game, m = g.skin, ch = g.chars;
+  gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, g.boneTex); gl.uniform1i(U(p,'uBones'), 5);
+  gl.bindBuffer(gl.ARRAY_BUFFER, m.vbo); gl.vertexAttribPointer(0,3,gl.FLOAT,false,24,0); gl.vertexAttribPointer(1,3,gl.FLOAT,false,24,12);
+  gl.bindBuffer(gl.ARRAY_BUFFER, m.jbo); gl.vertexAttribPointer(2,4,gl.UNSIGNED_BYTE,false,0,0); gl.bindBuffer(gl.ARRAY_BUFFER, m.wbo); gl.vertexAttribPointer(3,4,gl.FLOAT,false,0,0);
+  gl.vertexAttribDivisor(2,0); gl.vertexAttribDivisor(3,0); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ibo); setAttribs(15);
+  const lc = U(p,'uChar'), lt = U(p,'uTint');
+  for (let c = 0; c < ch.n; c++) { gl.uniform1i(lc, c); if (main) gl.uniform4f(lt, ch.tint[c*3], ch.tint[c*3+1], ch.tint[c*3+2], 1); gl.drawElements(gl.TRIANGLES, m.count, gl.UNSIGNED_SHORT, 0); } }
+function gameShadowChars(vp){ const g = G.game; if (!g || !g.chars) return; const p = getProg({ kind:'skindepth' }); gl.useProgram(p); gl.uniformMatrix4fv(U(p,'uVP'), false, vp); drawChars(p, false); }
+function gameDrawOpaque(time){ const g = G.game, Qa = G.appliedQ; if (!g) return;
+  if (g.props && g.props.n) { const p = getProg({ kind:'tex', maxL:Qa.lights }), m = g.rock; gl.useProgram(p); setCommon(p, time); gl.uniform1i(U(p,'uAlb'), 3); gl.uniform1i(U(p,'uNrm'), 4);
+    gl.bindBuffer(gl.ARRAY_BUFFER, m.vbo); gl.vertexAttribPointer(0,3,gl.FLOAT,false,48,0); gl.vertexAttribPointer(1,3,gl.FLOAT,false,48,12); gl.vertexAttribPointer(2,2,gl.FLOAT,false,48,24); gl.vertexAttribPointer(3,4,gl.FLOAT,false,48,32);
+    gl.vertexAttribDivisor(2,0); gl.vertexAttribDivisor(3,0); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ibo); setAttribs(31); gl.enableVertexAttribArray(5); gl.vertexAttribDivisor(4,1); gl.vertexAttribDivisor(5,1);
+    gl.bindBuffer(gl.ARRAY_BUFFER, g.props.buf);
+    g.mats.forEach((mt, k) => { const n = g.props.per[k]; if (!n) return; const off = g.props.start[k]*32;
+      gl.vertexAttribPointer(4,4,gl.FLOAT,false,32,off); gl.vertexAttribPointer(5,4,gl.FLOAT,false,32,off + 16);
+      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, mt.alb); gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, mt.nrm);
+      gl.uniform3f(U(p,'uTint'), mt.tint[0], mt.tint[1], mt.tint[2]); gl.uniform4f(U(p,'uUV'), UVS[mt.size], UVS[mt.size], mt.uv[0], mt.uv[1]);
+      gl.drawElementsInstanced(gl.TRIANGLES, m.count, gl.UNSIGNED_SHORT, 0, n); });
+    gl.disableVertexAttribArray(5); gl.disableVertexAttribArray(4); gl.vertexAttribDivisor(4,0); gl.vertexAttribDivisor(5,0); }
+  if (g.chars) { const p = getProg({ kind:'skin', maxL:Qa.lights }); gl.useProgram(p); setCommon(p, time); drawChars(p, true); } }
+function gameDrawSkinBlobs(){ const g = G.game; if (!g || !g.chars) return; const p = getProg({ kind:'skinblob' }); gl.useProgram(p);
+  gl.disable(gl.CULL_FACE); gl.depthMask(false); gl.depthFunc(gl.LEQUAL); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  gl.uniformMatrix4fv(U(p,'uVP'), false, camVP); gl.uniform1f(U(p,'uStrength'), Math.max(0.35, FX.blob.strength)); gl.uniform1f(U(p,'uScale'), FX.blob.scale);
+  bindMesh(G.blobQuad); gl.bindBuffer(gl.ARRAY_BUFFER, g.blobBuf); gl.vertexAttribPointer(2,4,gl.FLOAT,false,16,0); gl.vertexAttribDivisor(2,1); setAttribs(5);
+  gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0, g.chars.n);
+  gl.disable(gl.BLEND); gl.depthMask(true); gl.depthFunc(gl.LESS); gl.enable(gl.CULL_FACE); }
+function gameDrawLayers(time){ const g = G.game; if (!g || !g.layers.length) return;
+  const L = g.layers, ord = g.layerOrder || (g.layerOrder = []); ord.length = 0;
+  for (let i = 0; i < L.length; i++) { const c = L[i].c; L[i].dist = c[0]*c[0] + c[1]*c[1] + c[2]*c[2]; ord.push(i); }
+  ord.sort((a, b) => L[b].dist - L[a].dist); // back to front, every frame
+  gl.disable(gl.CULL_FACE); gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(false); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  bindMesh(g.quad); let cur = -1, p = null;
+  for (const i of ord) { const ly = L[i];
+    if (ly.type !== cur) { cur = ly.type; p = getProg({ kind:'layer', lt:cur }); gl.useProgram(p); gl.uniformMatrix4fv(U(p,'uVP'), false, camVP); gl.uniform1f(U(p,'uTime'), time);
+      gl.uniform3f(U(p,'uFog'), FOG[0], FOG[1], FOG[2]); gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, cur === 3 ? g.layerTex.foliage : g.layerTex.smoke); gl.uniform1i(U(p,'uTex'), 3); }
+    gl.uniform3fv(U(p,'uC'), ly.c); gl.uniform3fv(U(p,'uR'), ly.r); gl.uniform3fv(U(p,'uU'), ly.u); gl.uniform4f(U(p,'uParam'), i*0.137, i*0.071, 0, 0);
+    if (ly.type === 3) { gl.bindBuffer(gl.ARRAY_BUFFER, g.layerBuf); gl.vertexAttribPointer(2,4,gl.FLOAT,false,32,ly.first*32); gl.vertexAttribPointer(3,4,gl.FLOAT,false,32,ly.first*32 + 16);
+      gl.vertexAttribDivisor(2,1); gl.vertexAttribDivisor(3,1); setAttribs(13); gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0, ly.cards); }
+    else { setAttribs(1); gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0); } }
+  gl.disable(gl.BLEND); gl.depthMask(true); gl.depthFunc(gl.LESS); gl.enable(gl.CULL_FACE); }
+function gameExpected(){ const g = G.game; if (!g) return null; const nl = g.layers.length, fol = g.layers.filter(l => l.type === 3).length, nc = g.chars ? g.chars.n : 0;
+  return { game_tex_draws:g.props ? g.mats.length : 0, game_tex_instances:g.props ? g.props.n : 0, game_skin_draws:nc, game_skin_blob_instances:nc, game_bones_drawn:nc*SKEL.length,
+    game_layer_draws:nl, game_layer_instances:nl - fol + fol*GAME_BASE.cardsPerFoliage }; }
+function gameCounts(l){ const o = {}; if (!l) return o; for (const k in l) if (k.indexOf('game_') === 0) o[k] = l[k]; return o; }
+function texInfo(){ const g = G.game || {}, by = {}; let mb = 0, mbx = 0, n = 0;
+  (g.mats || []).forEach(m => { const k = m.size; by[k] = by[k] || { size:k, materials:0, textures:0, mb_each:Math.round(texMB(k)*100)/100, mb_total:0 }; by[k].materials++; by[k].textures += 2;
+    by[k].mb_total = Math.round((by[k].mb_total + 2*texMB(k))*100)/100; mb += 2*texMB(k); mbx += 2*texMBExact(k); n += 2; });
+  const lt = g.layerTex && g.layerTex.smoke ? 2 : 0, ltMB = lt*texMB(512), bone = g.chars ? SKEL.length*4*g.chars.n*16/MIB : 0, R = x => Math.round(x*100)/100;
+  return { art:ART, formula:'per texture: width x height x 4 bytes x 1.33 (mip chain); MB = 1,048,576 bytes',
+    kinds:'color (sRGB-encoded RGBA8) + tangent-space normal (RGBA8) per material, full mip chain, trilinear' + (g.aniso > 1 ? ', ' + g.aniso + 'x anisotropic' : ''),
+    by_size:TEX_SIZES.filter(s => by[s]).map(s => by[s]), material_textures:n, material_textures_mb:R(mb), material_textures_mb_exact_mips:R(mbx),
+    layer_textures:lt, layer_textures_mb:R(ltMB), bone_texture_mb:Math.round(bone*1000)/1000, total_mb:R(mb + ltMB + bone), textured_props:g.props ? g.props.n : 0, prop_tris_each:768,
+    note:'Pixel data is generated once per size on the CPU, then uploaded into its own GPU texture per material (every material is a separate allocation). Uncompressed RGBA8 is the worst case; shipped art would likely use ASTC.' }; }
+function gameExport(){ const g = G.game || {}, Qa = G.appliedQ || QUALITY;
+  return { art:ART, art_note:'Every category is procedural same-size STAND-IN art. Asset loading is disabled (the art seats are stopped).',
+    state:{ texLoad:Qa.texLoad, layers:Qa.layers, chars:Qa.chars }, textures:texInfo(),
+    see_through_layers:Object.assign({ art:ART, depth_write:false, blend:'SRC_ALPHA, ONE_MINUS_SRC_ALPHA', sort:'back to front by distance from the camera, every frame' }, g.layerInfo || { total:0 }),
+    characters:{ art:ART, count:g.chars ? g.chars.n : 0, bones_per_character:SKEL.length, total_bones:g.chars ? g.chars.n*SKEL.length : 0, tris_per_character:g.skin ? g.skin.tris : null, vertices_per_character:g.skin ? g.skin.verts : null,
+      influences_per_vertex:'4 slots (2 non-zero)', skinning:'GPU: the vertex shader blends 4 bone matrices fetched from an RGBA32F bone texture (texelFetch)',
+      animation:'procedural walk cycle; all bone matrices recomputed on the CPU and uploaded every frame', casts_shadows:true, blob_shadow:true, bone_texture_uploads:g.boneUploads || 0 },
+    counted_last_frame:gameCounts(C.last), game_logic_hook:HOOK }; }
+const VS_TEX = `
+attribute vec3 aPos; attribute vec3 aNrm; attribute vec2 aUV; attribute vec4 aTan; attribute vec4 aTI; attribute vec4 aTR;
+uniform mat4 uVP; uniform vec3 uTint; uniform vec4 uUV;
+varying vec3 vN; varying vec3 vW; varying vec3 vCol; varying vec2 vUV; varying vec3 vT; varying float vTS;
+void main(){ float c=cos(aTR.x); float s=sin(aTR.x);
+  vec3 p=vec3(c*aPos.x+s*aPos.z,aPos.y,-s*aPos.x+c*aPos.z); vec3 n=vec3(c*aNrm.x+s*aNrm.z,aNrm.y,-s*aNrm.x+c*aNrm.z); vec3 t=vec3(c*aTan.x+s*aTan.z,aTan.y,-s*aTan.x+c*aTan.z);
+  vW=p*aTI.w+aTI.xyz; vN=n; vT=t; vTS=aTan.w; vUV=aUV*uUV.xy+uUV.zw; vCol=uTint*(0.75+0.5*aTR.yzw); gl_Position=uVP*vec4(vW,1.0); }`;
+const VS_SKIN = `
+attribute vec3 aPos; attribute vec3 aNrm; attribute vec4 aJoint; attribute vec4 aWeight;
+uniform mat4 uVP; uniform highp sampler2D uBones; uniform int uChar; uniform vec4 uTint;
+varying vec3 vN; varying vec3 vW; varying vec3 vCol;
+mat4 boneM(float j){ int x=int(j+0.5)*4; return mat4(texelFetch(uBones,ivec2(x,uChar),0),texelFetch(uBones,ivec2(x+1,uChar),0),texelFetch(uBones,ivec2(x+2,uChar),0),texelFetch(uBones,ivec2(x+3,uChar),0)); }
+void main(){ mat4 sk=boneM(aJoint.x)*aWeight.x+boneM(aJoint.y)*aWeight.y+boneM(aJoint.z)*aWeight.z+boneM(aJoint.w)*aWeight.w;
+  vec4 w=sk*vec4(aPos,1.0); vN=mat3(sk)*aNrm; vW=w.xyz; vCol=uTint.rgb; gl_Position=uVP*w; }`;
+const VS_LAYER = `
+attribute vec3 aPos; attribute vec4 aInst; attribute vec4 aCol;
+uniform mat4 uVP; uniform vec3 uC; uniform vec3 uR; uniform vec3 uU; uniform float uTime;
+varying vec2 vUV; varying vec3 vW; varying vec4 vP;
+void main(){ vec3 c=uC; vec3 r=uR; vec3 u=uU; vP=vec4(0.0);
+#if LT==3
+  float s=aInst.w; float a=aCol.x+sin(uTime*1.3+aCol.y)*0.06; c=uC+aInst.xyz; r=vec3(cos(a),0.0,sin(a))*s; u=vec3(sin(uTime*1.7+aCol.y)*0.04*s,s,0.0); vP=aCol;
+#endif
+  vec3 w=c+r*aPos.x+u*aPos.y; vUV=aPos.xy*0.5+0.5; vW=w; gl_Position=uVP*vec4(w,1.0); }`;
+const FS_LAYER = `
+varying vec2 vUV; varying vec3 vW; varying vec4 vP; uniform sampler2D uTex; uniform float uTime; uniform vec3 uFog; uniform vec4 uParam;
+void main(){ vec2 c=vUV*2.0-1.0; vec4 col;
+#if LT==0
+  float n=texture2D(uTex,vUV*1.3+vec2(uTime*0.02,uTime*0.01)+uParam.xy).a; float n2=texture2D(uTex,vUV*2.7-vec2(uTime*0.015,0.0)).a;
+  float e=1.0-smoothstep(0.55,1.0,length(c)); col=vec4(vec3(0.62,0.64,0.66),(n*0.7+n2*0.3)*e*0.42);
+#elif LT==1
+  float r=sin(vW.x*1.7+uTime*1.3)*sin(vW.z*2.1-uTime*1.1); vec3 V=normalize(-vW); float fr=pow(1.0-abs(V.y),3.0);
+  col=vec4(mix(vec3(0.05,0.22,0.28),vec3(0.55,0.70,0.80),fr)+r*0.04,0.35+0.3*fr);
+#elif LT==2
+  float edge=step(0.94,max(abs(c.x),abs(c.y))); float streak=smoothstep(0.03,0.0,abs(c.x+c.y*0.6-0.3))*0.25;
+  col=vec4(vec3(0.75,0.85,0.90)+streak,0.14+0.6*edge+streak);
+#else
+  vec4 t=texture2D(uTex,vUV); if(t.a<0.02) discard; col=vec4(t.rgb*vP.z,t.a*0.92);
+#endif
+  float fg=1.0-exp(-length(vW)*0.0085); col.rgb=mix(col.rgb,uFog,fg*0.6); gl_FragColor=col; }`;
+// ---------- generic game-logic hook (optional; the real plug-in is game-logic-load.js, see BENCH) ----------
+// window.GameLogicHook = { init(scene, level), update(dtSeconds, level), dispose() }: init at run start, update every frame before drawing,
+// dispose when the run ends. All three are optional and wrapped in try/catch; 3 errors disable the hook. Nothing is read back.
+const HOOK = { present:false, source:null, init_called:false, update_calls:0, update_ms_total:0, update_ms_max:0, errors:[], disposed:false, dead:false };
+function hookObj(){ const h = window.GameLogicHook; return h && typeof h === 'object' ? h : null; }
+function curLevel(){ return B ? B.level : AUTO ? AUTO.level : LOAD.multiplier; }
+function hookErr(where, err){ const m = err && err.message || String(err); HOOK.errors.push(where + ': ' + m); if (HOOK.errors.length >= 3) HOOK.dead = true; logEvent('error', 'GameLogicHook.' + where + ' threw: ' + m); }
+function hookInit(){ const h = hookObj(); HOOK.present = !!h; HOOK.source = h ? 'window.GameLogicHook' : null;
+  if (!h) { logEvent('hook', 'No window.GameLogicHook (generic hook unused)'); return; }
+  try { if (typeof h.init === 'function') h.init({ version:1, chars:QUALITY.chars, layers:QUALITY.layers, texLoad:QUALITY.texLoad, buffer:[W, H] }, curLevel()); HOOK.init_called = true; logEvent('hook', 'window.GameLogicHook.init called'); } catch (err) { hookErr('init', err); } }
+function hookUpdate(dFrame){ if (!HOOK.present || HOOK.dead || HOOK.disposed) return; const h = hookObj(); if (!h || typeof h.update !== 'function') return; const t0 = performance.now();
+  try { h.update(dFrame == null ? 0 : dFrame/1000, curLevel()); } catch (err) { hookErr('update', err); return; }
+  const dt = performance.now() - t0; HOOK.update_calls++; HOOK.update_ms_total += dt; if (dt > HOOK.update_ms_max) HOOK.update_ms_max = dt; }
+function hookDispose(){ if (!HOOK.present || HOOK.disposed) return; HOOK.disposed = true; const h = hookObj(); try { if (h && typeof h.dispose === 'function') h.dispose(); } catch (err) { hookErr('dispose', err); } }
+
+// ---------- quality sync: runs every frame, rebuilds only what changed ----------
+function qKey(){ return [QUALITY.draws, QUALITY.tris, QUALITY.lights, QUALITY.particles, QUALITY.layers, QUALITY.chars, QUALITY.texLoad].join('|'); }
+// ---------- shadow tiers: cross-faded switching ----------
+let FX = null;
+function tierWeights(t){ const T = SHADOW_TIERS[t], w = [0,0,0];
+  for (let i = 0; i < T.maps; i++) { const k = SHADOW_SLOTS.findIndex(sl => sl.light === i && sl.res === T.res && sl.spacing === T.pcfSpacingTexels); if (k < 0) throw new Error('no slot for tier ' + t); w[k] = 1; }
+  return w; }
+function resetShadowFx(){
+  const keepTier = FX ? FX.goalTier : clampTier(QUALITY.shadowTier);
+  const ort = ortho(-24,24,-24,24,1,140), Cn = [0,-2,-18], el = 0.9, vp = new Float32Array(32), dir = new Float32Array(6);
+  for (let i = 0; i < 2; i++) { const az = 0.5 + i*Math.PI, d = [Math.cos(el)*Math.sin(az), Math.sin(el), Math.cos(el)*Math.cos(az)];
+    vp.set(mul(ort, lookAt([Cn[0]+d[0]*60, Cn[1]+d[1]*60, Cn[2]+d[2]*60], Cn, [0,1,0])), i*16); dir[i*3] = d[0]; dir[i*3+1] = d[1]; dir[i*3+2] = d[2]; }
+  const vp3 = new Float32Array(48); vp3.set(vp.subarray(0,16),0); vp3.set(vp.subarray(16,32),16); vp3.set(vp.subarray(0,16),32); // slot 2 = light 0 again
+  const w = tierWeights(keepTier), b = SHADOW_TIERS[keepTier].blob;
+  FX = { appliedTier:keepTier, goalTier:keepTier, fading:false, t0:0, w:w.slice(), startW:w.slice(), goalW:w.slice(), blob:{ strength:b.strength, scale:b.scale }, startBlob:Object.assign({}, b), goalBlob:Object.assign({}, b),
+    tex:[null,null,null], fbo:[null,null,null], vp3, dir, dummy:null, switches:[] };
+}
+function ensureSlot(k){
+  if (FX.tex[k]) return; const res = SHADOW_SLOTS[k].res;
+  const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, res, res, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  const f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, t, 0);
+  const st = gl.checkFramebufferStatus(gl.FRAMEBUFFER); gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  if (st !== gl.FRAMEBUFFER_COMPLETE) throw new Error('shadow framebuffer incomplete 0x' + st.toString(16));
+  const err = gl.getError(); if (err) throw new Error('GL error 0x' + err.toString(16) + ' allocating shadow slot ' + k + ' at ' + res);
+  FX.tex[k] = t; FX.fbo[k] = f;
+}
+function dummyDepth(){ if (!FX.dummy) { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, 1, 1, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, new Uint32Array([0xFFFFFFFF]));
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST); FX.dummy = t; } return FX.dummy; }
+function updateShadowFx(nowMs){
+  const want = clampTier(QUALITY.shadowTier); QUALITY.shadowTier = want;
+  if (want !== FX.goalTier) {
+    const from = FX.goalTier, fade = QUALITY.switching.fadeMs;
+    FX.startW = FX.w.slice(); FX.startBlob = Object.assign({}, FX.blob); FX.goalW = tierWeights(want); FX.goalBlob = Object.assign({}, SHADOW_TIERS[want].blob);
+    FX.t0 = nowMs; FX.goalTier = want; FX.fading = fade > 0;
+    FX.switches.push({ t_s:r1(S.running ? elapsed() : 0), from, to:want, fade_ms:fade });
+    if (S.running) logEvent('quality', 'Shadow tier ' + from + ' (' + SHADOW_TIERS[from].name + ') -> ' + want + ' (' + SHADOW_TIERS[want].name + '), cross-fade ' + fade + ' ms');
+    if (!FX.fading) { FX.w = FX.goalW.slice(); FX.blob = Object.assign({}, FX.goalBlob); FX.appliedTier = want; }
+  }
+  if (FX.fading) {
+    let s = (nowMs - FX.t0) / QUALITY.switching.fadeMs;
+    if (s >= 1) { FX.fading = false; FX.w = FX.goalW.slice(); FX.blob = Object.assign({}, FX.goalBlob); FX.appliedTier = FX.goalTier; }
+    else { s = Math.max(0, s); const e = s*s*(3 - 2*s);
+      for (let k = 0; k < 3; k++) FX.w[k] = FX.startW[k] + (FX.goalW[k] - FX.startW[k]) * e;
+      FX.blob.strength = FX.startBlob.strength + (FX.goalBlob.strength - FX.startBlob.strength) * e; FX.blob.scale = FX.startBlob.scale + (FX.goalBlob.scale - FX.startBlob.scale) * e; }
+  }
+  Q_mirror();
+  for (let k = 0; k < 3; k++) if (FX.w[k] > 0 || FX.goalW[k] > 0) ensureSlot(k);
+}
+function Q_mirror(){ const T = SHADOW_TIERS[FX.goalTier]; QUALITY.shadowMaps = T.maps; QUALITY.shadowSize = T.res; }
+function syncQuality(){
+  const key = qKey(); if (G.applied === key) return;
+  const prev = G.applied ? G.appliedQ : {}; const Qn = Object.assign({}, QUALITY);
+  // draw plan + instanced + individual draws
+  if (!G.plan || prev.draws !== Qn.draws || prev.tris !== Qn.tris || (prev.particles > 0) !== (Qn.particles > 0)) {
+    const plan = planScene(Qn.draws, Qn.tris, Qn.particles); G.plan = plan;
+    if (G.inst) gl.deleteBuffer(G.inst.buf);
+    const data = scatter(plan.K, 0.9, 1234), b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    G.inst = { buf:b, n:plan.K };
+    const I = plan.I, d2 = scatter(I, 0.6, 4321), mats = new Float32Array(I*16), cols = new Float32Array(I*3), start = [0]; plan.counts.forEach((c,i) => start.push(start[i] + c));
+    for (let i = 0; i < I; i++) { const o = i*8, a = d2[o+7]*6.2831853, c = Math.cos(a), s = Math.sin(a), r = d2[o+3], m = i*16;
+      mats[m]=r*c; mats[m+2]=-r*s; mats[m+5]=r; mats[m+8]=r*s; mats[m+10]=r*c; mats[m+12]=d2[o]; mats[m+13]=d2[o+1]; mats[m+14]=d2[o+2]; mats[m+15]=1;
+      cols[i*3]=d2[o+4]; cols[i*3+1]=d2[o+5]; cols[i*3+2]=d2[o+6]; }
+    G.indiv = { mats, cols, start, tmp:new Float32Array(16) };
+  }
+  if (Qn.lights > 128) throw new Error('lights > 128 not supported');
+  if (Qn.particles > 0 && (!G.part || G.part.max < Qn.particles)) {
+    if (G.part) gl.deleteBuffer(G.part.buf);
+    const a = new Uint16Array(Qn.particles*4), rnd = mulberry32(99); for (let i = 0; i < a.length; i++) a[i] = (rnd()*65535)|0;
+    const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, a, gl.STATIC_DRAW); G.part = { buf:b, max:Qn.particles, seed:a };
+  }
+  // compile every program the new state needs now, outside the timed draw path
+  getProg({ kind:'scene', ground:1, maxL:Qn.lights }); getProg({ kind:'scene', inst:1, maxL:Qn.lights }); getProg({ kind:'scene', maxL:Qn.lights });
+  getProg({ kind:'depth' }); getProg({ kind:'blob' }); if (Qn.particles) getProg({ kind:'particles' });
+  gameSync(Qn); // textures, layers, characters: only what changed
+  const first = !G.applied; G.applied = key; G.appliedQ = Qn;
+  if (!first && S.running) logEvent('quality', 'Quality state changed: ' + JSON.stringify(qSnap()));
+}
+
+// ---------- drawing ----------
+function updateCamera(time){
+  const yaw = 0.05*Math.sin(time*0.35), cp = Math.cos(PITCH), sp = Math.sin(PITCH);
+  camVP = mul(camProj, lookAt([0,0,0], [-Math.sin(yaw)*cp, -sp, -Math.cos(yaw)*cp], [0,1,0]));
+}
+function setCommon(p, time){
+  const Qa = G.appliedQ;
+  gl.uniformMatrix4fv(U(p,'uVP'), false, camVP); gl.uniform3f(U(p,'uCam'), 0,0,0);
+  gl.uniform3f(U(p,'uSunDir'), SUN[0],SUN[1],SUN[2]); gl.uniform3f(U(p,'uFog'), FOG[0],FOG[1],FOG[2]);
+  gl.uniform1i(U(p,'uNumLights'), Qa.lights); gl.uniform4fv(U(p,'uLP'), lpArr.subarray(0, Qa.lights*4)); gl.uniform4fv(U(p,'uLC'), lcArr.subarray(0, Qa.lights*4));
+  if (p.inst) gl.uniform1f(U(p,'uTime'), time);
+  gl.uniformMatrix4fv(U(p,'uSVP'), false, FX.vp3.subarray(0,32)); gl.uniform3fv(U(p,'uSDir'), FX.dir);
+  gl.uniform1fv(U(p,'uSTex'), SHADOW_SLOTS.map(sl => sl.spacing / sl.res)); gl.uniform1fv(U(p,'uSW'), FX.w);
+  for (let k = 0; k < 3; k++) { gl.activeTexture(gl.TEXTURE0+k); gl.bindTexture(gl.TEXTURE_2D, FX.tex[k] && FX.w[k] > 0 ? FX.tex[k] : dummyDepth()); gl.uniform1i(U(p,'uSh'+k), k); }
+}
+function drawInstanced(){
+  bindMesh(G.instMesh); gl.bindBuffer(gl.ARRAY_BUFFER, G.inst.buf);
+  gl.vertexAttribPointer(2,4,gl.FLOAT,false,32,0); gl.vertexAttribPointer(3,4,gl.FLOAT,false,32,16);
+  gl.vertexAttribDivisor(2,1); gl.vertexAttribDivisor(3,1); setAttribs(15);
+  gl.drawElementsInstanced(gl.TRIANGLES, G.instMesh.count, gl.UNSIGNED_SHORT, 0, G.inst.n);
+}
+function shadowPasses(time){
+  const p = getProg({ kind:'depth' });
+  gl.useProgram(p);
+  for (let u = 0; u < 3; u++) { gl.activeTexture(gl.TEXTURE0+u); gl.bindTexture(gl.TEXTURE_2D, null); }
+  gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.colorMask(false,false,false,false); gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(2,4);
+  gl.uniform1f(U(p,'uTime'), time);
+  for (let k = 0; k < 3; k++) {
+    if (!(FX.w[k] > 0)) continue; const res = SHADOW_SLOTS[k].res;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, FX.fbo[k]); gl.viewport(0,0,res,res); gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.useProgram(p); gl.uniformMatrix4fv(U(p,'uVP'), false, FX.vp3.subarray(k*16, k*16+16)); drawInstanced();
+    gameShadowChars(FX.vp3.subarray(k*16, k*16+16)); // skinned characters cast real shadows
+  }
+  gl.disable(gl.POLYGON_OFFSET_FILL); gl.colorMask(true,true,true,true); gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+}
+function drawBlobs(){
+  const p = getProg({ kind:'blob' }); gl.useProgram(p);
+  gl.disable(gl.CULL_FACE); gl.depthMask(false); gl.depthFunc(gl.LEQUAL); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  gl.uniformMatrix4fv(U(p,'uVP'), false, camVP); gl.uniform1f(U(p,'uStrength'), FX.blob.strength); gl.uniform1f(U(p,'uScale'), FX.blob.scale);
+  bindMesh(G.blobQuad); gl.bindBuffer(gl.ARRAY_BUFFER, G.inst.buf); gl.vertexAttribPointer(2,4,gl.FLOAT,false,32,0); gl.vertexAttribDivisor(2,1); setAttribs(5);
+  gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0, G.inst.n);
+  gl.disable(gl.BLEND); gl.depthMask(true); gl.depthFunc(gl.LESS); gl.enable(gl.CULL_FACE);
+}
+function drawIndividual(p){
+  const d = G.indiv, loc1 = U(p,'uModel'), loc2 = U(p,'uColor'), m = d.mats, col = d.cols; setAttribs(3);
+  for (let g = 0; g < 5; g++) {
+    const a = d.start[g], b = d.start[g+1]; if (b <= a) continue; const mesh = G.types[g]; bindMesh(mesh); const cnt = mesh.count;
+    for (let i = a; i < b; i++) { gl.uniformMatrix4fv(loc1, false, m, i*16, 16); gl.uniform4f(loc2, col[i*3], col[i*3+1], col[i*3+2], 1); gl.drawElements(gl.TRIANGLES, cnt, gl.UNSIGNED_SHORT, 0); }
+  }
+}
+function drawParticles(time, n){
+  const p = getProg({ kind:'particles' }); gl.useProgram(p);
+  gl.disable(gl.CULL_FACE); gl.disable(gl.DEPTH_TEST); gl.depthMask(false); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
+  gl.uniformMatrix4fv(U(p,'uProj'), false, camProj); gl.uniform1f(U(p,'uTime'), time);
+  gl.uniform2f(U(p,'uHalf'), Math.tan(FOVY/2)*(W/H), Math.tan(FOVY/2)); gl.uniform2f(U(p,'uSize'), 8/cssW, 8/cssH); gl.uniform1f(U(p,'uInt'), 0.05);
+  gl.bindBuffer(gl.ARRAY_BUFFER, G.corner); gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, G.part.buf); gl.vertexAttribPointer(2,4,gl.UNSIGNED_SHORT,true,8,0); gl.vertexAttribDivisor(2,1); setAttribs(5);
+  gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n);
+  gl.disable(gl.BLEND); gl.depthMask(true); gl.enable(gl.DEPTH_TEST);
+}
+function drawScene(t){
+  syncQuality(); updateShadowFx(t);
+  const Qa = G.appliedQ, time = t/1000;
+  updateCamera(time); updateLights(Qa.lights, time); gameAnimate(time);
+  if (FX.w[0] > 0 || FX.w[1] > 0 || FX.w[2] > 0) shadowPasses(time);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0,0,W,H);
+  gl.clearColor(FOG[0],FOG[1],FOG[2],1); gl.depthMask(true); gl.colorMask(true,true,true,true); gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK); gl.disable(gl.BLEND);
+  const gp = getProg({ kind:'scene', ground:1, maxL:Qa.lights }); gl.useProgram(gp); setCommon(gp, time);
+  gl.uniformMatrix4fv(U(gp,'uModel'), false, G.ident); gl.uniform4f(U(gp,'uColor'), 1,1,1,1); bindMesh(G.ground); setAttribs(3);
+  gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0);
+  if (G.inst.n > 0) { const ip = getProg({ kind:'scene', inst:1, maxL:Qa.lights }); gl.useProgram(ip); setCommon(ip, time); drawInstanced(); }
+  if (G.indiv.start[5] > 0) { const dp = getProg({ kind:'scene', maxL:Qa.lights }); gl.useProgram(dp); setCommon(dp, time); drawIndividual(dp); }
+  gameDrawOpaque(time);
+  if (G.inst.n > 0) drawBlobs();
+  gameDrawSkinBlobs();
+  gameDrawLayers(time); // see-through layers, back to front, before the additive particles
+  if (Qa.particles > 0) drawParticles(time, Qa.particles);
+}
+
+// ---------- GL start-up ----------
+function sizeBuffer(){
+  cssW = window.innerWidth; cssH = window.innerHeight;
+  let w = TARGET_W, h = TARGET_H; if (forceBuf) { const m = /^(\d+)x(\d+)$/.exec(forceBuf); if (m) { w = +m[1]; h = +m[2]; } }
+  if (cssW > cssH && !forceBuf) { const t = w; w = h; h = t; } // landscape: swap
+  cv.width = w; cv.height = h; // explicit size, independent of devicePixelRatio, so the buffer is exactly 1080x2340
+  W = w; H = h; camProj = perspective(FOVY, W/H, NEAR, FAR);
+}
+function createGL(){
+  gl = cv.getContext('webgl2', { antialias:false, alpha:false, depth:true, stencil:false, powerPreference:'high-performance', preserveDrawingBuffer:false });
+  if (!gl) return false;
+  instrument(gl); return true;
+}
+cv.addEventListener('webglcontextlost', e => { e.preventDefault(); S.ctxLost = true; S.lastFrame = 0; logEvent('error','WebGL context lost'); autoInterrupt('WebGL context lost'); });
+cv.addEventListener('webglcontextrestored', () => {
+  try { initResources(); LIGHTS = genLights(); S.ctxLost = false; logEvent('error','WebGL context restored, scene rebuilt'); }
+  catch (err) { logEvent('error','Re-init after context restore failed: ' + err.message); }
+});
+(function envCheck(){
+  const t = document.createElement('canvas'), ok = !!t.getContext('webgl2');
+  $('envInfo').innerHTML = 'Renderer: <b>' + (ok ? 'WebGL2' : 'NOT AVAILABLE (this test needs WebGL2)') + '</b> · Battery API: <b>' + ('getBattery' in navigator || fakeBatt ? 'present' : 'not available') +
+    '</b> · Wake Lock: <b>' + ('wakeLock' in navigator ? 'present' : 'not available') + '</b> · CPU cores: <b>' + (navigator.hardwareConcurrency || '?') + '</b>';
+  if (!ok) { $('startBtn').disabled = true; showErr('WebGL2 is not available in this browser, so this test cannot run.'); }
+})();
+
+// ---------- run ----------
+async function start(){
+  S.tapT = performance.now(); // bench: the 10:00 hard cap counts from this tap
+  const miss = []; if (!ans.loc) miss.push('location'); if (!ans.apps) miss.push('background apps'); if (!ans.chg) miss.push('charging');
+  if (BENCH_ON) { miss.length = 0; ans.loc = ans.loc || 'not answered'; ans.apps = ans.apps || 'not answered'; ans.chg = ans.chg || 'not answered'; } // one tap: tester notes are optional
+  if (miss.length) { $('needInfo').textContent = 'Please answer: ' + miss.join(', ') + '.'; return; }
+  $('needInfo').textContent = '';
+  S.tester = { location:ans.loc, location_detail:$('locDetail').value.trim(), background_apps:ans.apps, background_apps_detail:$('appDetail').value.trim(),
+    charging_reported:ans.chg === 'yes', charging_prefill_source:ans.chgSource || 'not prefilled', charging_api_value_on_page_load:ans.chgApi === undefined ? null : ans.chgApi, charging_edited_by_tester:!!ans.chgEdited };
+  S.durS = chosenMin * 60;
+  S.samples = []; S.events = []; S.flags = []; S.liveFps = []; S.frameDeltas = []; S.flagged20 = S.flagged10 = false; S.done = false;
+  if (!qs.get('nofs')) { try { await document.documentElement.requestFullscreen({ navigationUI:'hide' }); await new Promise(r => setTimeout(r, 450)); } catch (e) {} }
+  $('start').classList.remove('on'); $('run').classList.add('on');
+  sizeBuffer();
+  try { if (!createGL()) throw new Error('WebGL2 context creation failed'); S.info.load = applyLoad(gl.getParameter(gl.MAX_FRAGMENT_UNIFORM_VECTORS)); AUTO = AUTO_ON ? autoInit(gl.getParameter(gl.MAX_FRAGMENT_UNIFORM_VECTORS)) : null; initResources(); LIGHTS = genLights(); B = BENCH_ON ? benchInit() : null; if (B) benchNextAxis(); }
+  catch (err) { S.info.glError = err.message; showErr('GL failed: ' + err.message); $('run').classList.remove('on'); $('start').classList.add('on'); return; }
+  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+  const nativeW = Math.round(cssW * (window.devicePixelRatio || 1)), nativeH = Math.round(cssH * (window.devicePixelRatio || 1));
+  S.mode = 'WebGL2'; S.info.shadow_tier_at_start = QUALITY.shadowTier;
+  S.info.quality_at_start = qSnap();
+  S.info = Object.assign(S.info, { renderer:S.mode, gpu:dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : 'not available', build:BUILD,
+    drawingBuffer_requested:TARGET_W + 'x' + TARGET_H, drawingBufferWidth:gl.drawingBufferWidth, drawingBufferHeight:gl.drawingBufferHeight,
+    canvasAttr:cv.width + 'x' + cv.height, devicePixelRatio:window.devicePixelRatio || 1, cssViewport:cssW + 'x' + cssH, viewport_times_dpr:nativeW + 'x' + nativeH,
+    maxTextureSize:gl.getParameter(gl.MAX_TEXTURE_SIZE), cores:navigator.hardwareConcurrency || null, userAgent:navigator.userAgent, startedAt:new Date().toISOString(), plannedMin:chosenMin, plannedS:chosenMin*60, quick:QUICK });
+  S.info.canvasPx = S.info.drawingBufferWidth + 'x' + S.info.drawingBufferHeight;
+  $('info').textContent = S.mode + ' · buffer ' + S.info.canvasPx + ' px · DPR ' + S.info.devicePixelRatio + ' · viewport×DPR ' + S.info.viewport_times_dpr;
+  S.t0 = performance.now(); S.running = true; S.lastSampleT = 0; S.lastFrame = 0; S.hiddenInWindow = document.hidden;
+  logEvent('start', 'Run started: ' + fmt(S.durS) + ', budget ' + JSON.stringify(QUALITY) + ', buffer ' + S.info.canvasPx + (S.info.canvasPx !== TARGET_W + 'x' + TARGET_H ? ' (NOT the requested ' + TARGET_W + 'x' + TARGET_H + ')' : ''));
+  hookInit();
+  if (B) { $('autoBar').style.display = 'block'; logEvent('bench', 'Bench ON' + (B.test ? ' (TEST MODE: synthetic frame times, time scale ' + TS + ')' : '') + ': cap ' + fmt(BP.capS) + ', sweep slots ' + BP.sweepAxisS + ' s, windows ' + BP.sweepWinS + '/' + BP.fullWinS + ' s, hold ' + fmt(BP.holdS)); }
+  if (AUTO) { $('autoBar').style.display = 'block'; logEvent('auto', 'Auto-tune ON' + (AUTO.test ? ' (TEST MODE: synthetic frame times, not real data)' : '') + ': start ' + r4(AUTO.level) + 'x, window ' + AUTO.P.winS + ' s, first step ' + AUTO.P.firstStep*100 + '%, min step ' + AUTO.P.minStep*100 + '%, pass = window 1% low >= ' + AUTO.P.passLow + ' fps, settle ' + AUTO.P.settleS + ' s, hold ' + AUTO.P.holdS + ' s'); }
+  if (Math.abs(nativeW - TARGET_W) > 24 || Math.abs(nativeH - TARGET_H) > 80) logEvent('buffer', 'Viewport x DPR is ' + nativeW + 'x' + nativeH + ', the buffer is forced to ' + TARGET_W + 'x' + TARGET_H + ' and is scaled by the browser to fit');
+  await initBattery();
+  S.battStart = { level:S.batt.level, charging:S.batt.charging }; if (B) benchBatteryStart();
+  requestWake(); S.info.battery_charging_api_at_start = S.batt.charging;
+  if (fakeBatt === null && S.batt.charging != null && S.batt.charging !== S.tester.charging_reported) logEvent('charging', 'Tester said charging=' + S.tester.charging_reported + ' but the Battery API says ' + S.batt.charging);
+  S.raf = requestAnimationFrame(frame); S.tick = setInterval(tick, 250); autosave(false);
+}
+function frame(now){
+  if (!S.running) return;
+  S.raf = requestAnimationFrame(frame);
+  if (S.ctxLost) { S.lastFrame = 0; return; }
+  let dFrame = null; if (S.lastFrame) { dFrame = now - S.lastFrame; if (dFrame < 10000) S.frameDeltas.push(dFrame); else dFrame = null; }
+  S.lastFrame = now;
+  const keyBefore = G.applied;
+  hookUpdate(dFrame);
+  C.begin();
+  try { drawScene(now); } catch (err) { logEvent('error', 'Draw failed: ' + err.message); showErr('Draw failed: ' + err.message); finish('error'); return; }
+  C.end();
+  if (AUTO) autoAfterFrame(dFrame, keyBefore);
+  if (B) benchAfterFrame(dFrame, keyBefore);
+  if (dFrame !== null && FX && !FX.fading) { const t = FX.goalTier; (S.tierDeltas[t] = S.tierDeltas[t] || []); if (S.tierDeltas[t].length < 300000) S.tierDeltas[t].push(dFrame); }
+}
+function tick(){
+  if (!S.running) return;
+  const e = elapsed(); updateFakeBatt();
+  if (e - S.lastSampleT >= SAMPLE_S) takeSample(e);
+  if (AUTO) autoTick(e);
+  if (B) benchTick();
+  if (!S.running) return;
+  updateOverlay(e);
+  if (!B && e >= S.durS) finish(AUTO ? 'time_cap' : 'completed');
+}
+function countsSnapshot(){
+  const l = C.last, w = C.win; if (!l) return null;
+  const c = { draws_main:l.draws_main, draws_main_instanced:l.instanced_draws_main, draws_shadow:l.draws_shadow, tris_geometry:l.tris_geometry, tris_particle_quads:l.tris_particle_quads, tris_shadow:l.tris_shadow,
+    lights_active:l.lights_active, light_uniform_vecs:l.light_uniform_vecs, shadow_passes:l.shadow_passes, shadow_pass_sizes:l.shadow_pass_sizes.join(','), particles_live:l.particles_live,
+    blob_draws:l.blob_draws, blob_instances:l.blob_instances, character_instances:l.character_instances, shadow_tier:FX ? FX.goalTier : null, shadow_tier_transition_frames_total:C.transitionFrames || 0,
+    ...gameCounts(l), frames_counted:w ? w.n : 0, stable_in_window:true };
+  if (w) { for (const k of Object.keys(w.min)) if (w.min[k] !== w.max[k]) c.stable_in_window = false; if (!c.stable_in_window) { c.min = w.min; c.max = w.max; } if (w.sizes.size > 1) { c.stable_in_window = false; c.shadow_size_variants = [...w.sizes]; } }
+  return c;
+}
+function pctile(sorted, p){ const i = Math.ceil(p*sorted.length) - 1; return sorted[Math.max(0, Math.min(sorted.length-1, i))]; }
+function framePct(d){ if (!d.length) return null; const a = d.slice().sort((x,y)=>x-y), n = a.length, med = n % 2 ? a[(n-1)/2] : (a[n/2-1]+a[n/2])/2;
+  return { median:r1(med), p95:r1(pctile(a,0.95)), p99:r1(pctile(a,0.99)), max:r1(a[n-1]), frames:n }; }
+function tierStats(){ const o = {}; SHADOW_TIERS.forEach((T,i) => { const d = S.tierDeltas[i]; if (d && d.length) { const f = framePct(d), sum = d.reduce((a,b)=>a+b,0);
+  o[i] = { name:T.name, frames:f.frames, median_ms:f.median, p95_ms:f.p95, p99_ms:f.p99, max_ms:f.max, fps_avg:r1(1000/(sum/d.length)) }; } }); return o; }
+function takeSample(e){
+  const win = e - S.lastSampleT;
+  const d = S.frameDeltas; S.frameDeltas = [];
+  let fps = null, low = null, worst = null;
+  if (d.length) {
+    const sum = d.reduce((a,b)=>a+b,0); fps = d.length / (sum / 1000);
+    const sorted = d.slice().sort((a,b)=>b-a); worst = sorted[0];
+    const k = Math.max(1, Math.floor(d.length * 0.01)); low = 1000 / (sorted.slice(0,k).reduce((a,b)=>a+b,0) / k);
+  }
+  const paused = S.hiddenInWindow || document.hidden; S.hiddenInWindow = document.hidden;
+  const s = { t_s:r1(e), elapsed:fmt(e), fps_avg:r1(fps), fps_1pct_low:r1(low), worst_frame_ms:r1(worst), frames:d.length,
+    battery_pct:S.batt.level == null ? null : Math.round(S.batt.level * 1000) / 10, charging:S.batt.charging, visible_whole_window:!paused,
+    frame_ms:framePct(d), counts:countsSnapshot(), quality:qSnap() };
+  S.samples.push(s); S.lastSampleT = e; C.win = null;
+  if (fps != null) { S.liveFps.push(fps); if (S.liveFps.length > 60) S.liveFps.shift(); }
+  autosave(false);
+  S.hookCalls = (S.hookCalls || 0) + 1;
+  try { onBudgetSample(s); } catch (err) { logEvent('error', 'onBudgetSample threw: ' + err.message); }
+}
+function updateOverlay(e){
+  $('oElapsed').textContent = fmt(e); $('oRemain').textContent = B ? benchRemain() : AUTO ? autoRemain(e) : fmt(S.durS - e);
+  const last = S.samples[S.samples.length-1], d = S.frameDeltas;
+  const cur = d.length > 5 ? d.length / (d.reduce((a,b)=>a+b,0)/1000) : (last && last.fps_avg);
+  $('oFps').textContent = cur ? cur.toFixed(1) : '–';
+  $('oBatt').textContent = S.batt.level == null ? 'n/a' : Math.round(S.batt.level*100) + '%' + (S.batt.charging ? ' ⚡' : '');
+  $('oBatt').title = S.batt.api; drawLive();
+  const l = C.last; if (!l) { $('counts').textContent = 'waiting for first frame…'; return; }
+  const q = QUALITY, mk = (v, b) => '<span class="' + (v === b ? 'ok' : 'bad') + '">' + nf(v) + '</span>/' + nf(b);
+  const sizes = l.shadow_pass_sizes.join(' ');
+  const LI = S.info.load || {};
+  $('counts').innerHTML = 'counted per frame / budget\n' +
+    'load    ' + (AUTO ? r3(AUTO.level) : LI.multiplier) + 'x' + (LI.pixel_cost !== 1 ? ', pixel cost ' + LI.pixel_cost + 'x (+' + LI.pixel_extra_light_evals_per_fragment + ' light evals/px)' : '') + (LI.lights_capped ? ', lights capped at ' + LI.lights_cap : '') + '\n' +
+    'buffer  ' + gl.drawingBufferWidth + '×' + gl.drawingBufferHeight + ' (want ' + TARGET_W + '×' + TARGET_H + ')\n' +
+    'draws   ' + mk(l.draws_main, q.draws) + '  (+' + l.draws_shadow + ' shadow)\n' +
+    'tris    ' + mk(l.tris_geometry, q.tris) + '\n' +
+    '        +' + nf(l.tris_particle_quads) + ' particle quad, +' + nf(l.tris_shadow) + ' shadow\n' +
+    'lights  ' + mk(l.lights_active, q.lights) + ' (' + l.light_uniform_vecs + ' vec4 uploaded)\n' +
+    'shadow  tier ' + FX.goalTier + ' ' + SHADOW_TIERS[FX.goalTier].name + (FX.fading ? ' (cross-fading)' : '') + '\n' +
+    '        ' + (FX.fading ? l.shadow_passes : mk(l.shadow_passes, q.shadowMaps)) + ' passes @ ' + (sizes || '–') + '\n' +
+    'blobs   ' + mk(l.blob_instances, l.character_instances) + ' (one per character)\n' +
+    'particl ' + mk(l.particles_live, q.particles) + '\n' +
+    'game    ' + l.game_skin_draws + ' chars x ' + SKEL.length + ' bones · ' + l.game_layer_draws + ' layers · ' + l.game_tex_draws + ' materials (' + (G.game ? G.game.texMBLive : 0) + ' MB tex) STAND-IN\n' +
+    'frames matching budget ' + nf(C.matchFrames) + '/' + nf(C.totalFrames);
+}
+function drawLive(){
+  const c = $('fpsGraph'), dpr = window.devicePixelRatio || 1, w = c.clientWidth * dpr, h = c.clientHeight * dpr;
+  if (c.width !== w) { c.width = w; c.height = h; }
+  const ctx = c.getContext('2d'); ctx.clearRect(0,0,w,h);
+  const a = S.liveFps; if (a.length < 2) return;
+  const max = Math.max(10, ...a) * 1.2;
+  ctx.strokeStyle = '#4fc3a1'; ctx.lineWidth = 2*dpr; ctx.beginPath();
+  a.forEach((v,i) => { const x = i/(a.length-1)*w, y = h - v/max*h; i ? ctx.lineTo(x,y) : ctx.moveTo(x,y); }); ctx.stroke();
+  ctx.fillStyle = '#9fb2c3'; ctx.font = (11*dpr) + 'px sans-serif'; ctx.fillText('FPS (last ' + a.length + ' samples, max ' + Math.round(max) + ')', 6*dpr, 13*dpr);
+}
+function finish(reason){
+  if (!S.running) return;
+  const e = elapsed(); if (e - S.lastSampleT >= 1) takeSample(e);
+  S.running = false; S.done = true;
+  S.events.push({ t:r1(e), type:'end', msg: reason === 'completed' ? 'Run completed' : reason === 'error' ? 'Run ended by an error' : reason === 'auto_done' ? 'Auto-tune finished: one level held ' + fmt(AUTO.P.holdS) + ' straight' : reason === 'floor_fail' ? 'Auto-tune ended: 60 fps not held even at the lowest load (0.25x)' : reason === 'time_cap' ? 'Auto-tune hit its time cap before a level held ' + fmt(AUTO.P.holdS) + ' (result NOT valid)' : reason === 'bench_done' ? 'Benchmark finished (sweeps, full scene, hold)' : reason === 'hard_cap' ? 'Hard cap reached (' + fmt(BP.capS) + ' from the tap): run ended' : 'Stopped early by user' });
+  cancelAnimationFrame(S.raf); clearInterval(S.tick);
+  if (S.wakeLock) { S.wakeLock.release().catch(()=>{}); }
+  try { if (document.fullscreenElement) document.exitFullscreen(); } catch (e2) {}
+  S.actualS = e; S.reason = reason; S.battEnd = { level:S.batt.level, charging:S.batt.charging };
+  hookDispose(); if (B) benchFinish(reason); // stops GameLogicLoad, builds and downloads the one result file
+  $('lowWarn').style.display = 'none'; $('run').classList.remove('on'); $('summary').classList.add('on'); document.body.classList.add('sum');
+  buildSummary(); autosave(true);
+}
+$('startBtn').addEventListener('click', start);
+$('stopBtn').addEventListener('click', () => finish('stopped'));
+$('againBtn').addEventListener('click', () => { location.href = location.pathname; });
+
+// ---------- analysis (long-session.html logic, CPU parts removed) ----------
+function mean(a){ return a.length ? a.reduce((x,y)=>x+y,0)/a.length : null; }
+function analyse(){
+  const dur = S.actualS, good = S.samples.filter(s => s.fps_avg != null && s.frames >= 3 && s.visible_whole_window);
+  const first = S.samples.length ? S.samples[0].t_s : 0, lastT = S.samples.length ? S.samples[S.samples.length-1].t_s : dur;
+  const baseWin = Math.min(120, dur * 0.2), endWin = baseWin, rollWin = Math.min(60, Math.max(SAMPLE_S * 2, dur / 6));
+  const bCut = Math.max(baseWin, SAMPLE_S, first), eCut = Math.min(dur - Math.max(endWin, SAMPLE_S), lastT);
+  const baseS = good.filter(s => s.t_s <= Math.max(bCut, good.length ? good[0].t_s : 0));
+  const endS = good.filter(s => s.t_s >= Math.min(eCut, good.length ? good[good.length-1].t_s : 0));
+  const fpsStart = mean(baseS.map(s=>s.fps_avg)), fpsEnd = mean(endS.map(s=>s.fps_avg));
+  let throttleAt = null;
+  if (fpsStart) {
+    const thr = fpsStart * 0.85, roll = good.filter(s => s.t_s > baseWin).map(s => ({ t:s.t_s, v:mean(good.filter(x => x.t_s > s.t_s - rollWin && x.t_s <= s.t_s).map(x=>x.fps_avg)) }));
+    for (let i = 0; i < roll.length; i++) { if (roll[i].v > thr) continue; let ok = true, j = i;
+      for (; j < roll.length && roll[j].t <= roll[i].t + rollWin; j++) if (roll[j].v > thr) { ok = false; break; }
+      if (ok) { throttleAt = Math.max(0, roll[i].t - rollWin); break; } }
+  }
+  const bS = S.battStart && S.battStart.level, bE = S.battEnd && S.battEnd.level;
+  const drop = bS != null && bE != null ? (bS - bE) * 100 : null, perHour = drop != null && dur > 0 ? drop / (dur / 3600) : null;
+  const lows = good.map(s => s.fps_1pct_low).filter(x => x != null), worsts = good.map(s => s.worst_frame_ms).filter(x => x != null);
+  return { dur, baseWin, rollWin, fpsStart, fpsEnd, throttleAt, bS, bE, drop, perHour, chargingChanged:S.events.some(e => e.type === 'charging'),
+    fpsOverall:mean(good.map(s=>s.fps_avg)), low1Worst:lows.length ? Math.min(...lows) : null, worstFrame:worsts.length ? Math.max(...worsts) : null,
+    pausedSamples:S.samples.filter(s => !s.visible_whole_window).length, noFrameSamples:S.samples.filter(s => s.visible_whole_window && (s.fps_avg == null || s.frames < 3)).length,
+    unstableCountSamples:S.samples.filter(s => s.counts && !s.counts.stable_in_window).length };
+}
+function buildSummary(){
+  const A = analyse(); S.summary = A; if (AUTO) A.auto_result = autoResult();
+  A.budget_check = { frames_counted:C.totalFrames, frames_matching_all_budget_numbers:C.matchFrames, first_mismatch:C.firstMismatch };
+  const pct = (a,b) => a && b != null ? ((b - a) / a * 100).toFixed(1) + '%' : 'n/a';
+  const winTxt = A.baseWin >= 120 ? 'first 2 min' : 'first ' + fmt(A.baseWin) + ' (short run)', endTxt = A.baseWin >= 120 ? 'last 2 min' : 'last ' + fmt(A.baseWin) + ' (short run)';
+  const li = C.last;
+  const rows = [
+    ['Duration run', AUTO ? fmt(A.dur) + ' (auto-tune, cap ' + fmt(S.durS) + ')' + (S.reason === 'stopped' ? ' (stopped early)' : '') : fmt(A.dur) + ' of ' + fmt(S.durS) + (S.reason === 'stopped' ? ' (stopped early)' : '')],
+    ['Drawing buffer', S.info.canvasPx + ' (requested ' + S.info.drawingBuffer_requested + '), DPR ' + S.info.devicePixelRatio + ', viewport×DPR ' + S.info.viewport_times_dpr],
+    ['Tester', S.tester.location + (S.tester.location_detail ? ' (' + S.tester.location_detail + ')' : '') + ' · apps: ' + S.tester.background_apps + (S.tester.background_apps_detail ? ' (' + S.tester.background_apps_detail + ')' : '') + ' · charging: ' + (S.tester.charging_reported ? 'yes' : 'no')],
+    ['Battery source', S.batt.api],
+    ['Battery start → end', A.bS == null ? 'Battery API not available' : (A.bS*100).toFixed(0) + '% → ' + (A.bE*100).toFixed(0) + '%' + (S.battStart.charging ? ' (charging at start!)' : '')],
+    ['Battery drop', A.drop == null ? 'n/a' : A.drop.toFixed(1) + ' pts' + (A.perHour != null && A.dur >= 60 ? ' (' + A.perHour.toFixed(1) + ' %/hour)' : '')],
+    ['FPS average (all samples)', A.fpsOverall == null ? 'n/a' : A.fpsOverall.toFixed(1)],
+    ['Worst 1% low / worst frame', (A.low1Worst == null ? 'n/a' : A.low1Worst.toFixed(1) + ' FPS') + ' / ' + (A.worstFrame == null ? 'n/a' : A.worstFrame.toFixed(1) + ' ms')],
+    ['FPS start (' + winTxt + ')', A.fpsStart == null ? 'n/a' : A.fpsStart.toFixed(1)],
+    ['FPS end (' + endTxt + ')', A.fpsEnd == null ? 'n/a' : A.fpsEnd.toFixed(1) + ' (' + pct(A.fpsStart, A.fpsEnd) + ')'],
+    ['Throttling set in', A.throttleAt == null ? 'Not detected' : 'at ' + fmt(A.throttleAt) + ' elapsed'],
+    ['Load multiplier', loadLine()],
+    ...(AUTO ? autoRows() : []),
+    ...(B ? [['Bench result', B.resultObj ? 'ceiling ' + B.resultObj.full_scene.ceiling + 'x' + (B.resultObj.full_scene.flag ? ' [' + B.resultObj.full_scene.flag + ']' : '') + ' (details above; file ' + B.fileName + ')' : 'none']] : []),
+    ['Budget counted (last frame)', li ? nf(li.draws_main) + ' draws · ' + nf(li.tris_geometry) + ' tris (+' + nf(li.tris_particle_quads) + ' particle quad tris) · ' + li.lights_active + ' lights · ' + li.shadow_passes + ' shadow passes @ ' + li.shadow_pass_sizes.join(' ') + ' · ' + nf(li.particles_live) + ' particles' : 'no frames'],
+    ['Frames matching budget', nf(C.matchFrames) + ' of ' + nf(C.totalFrames) + (C.matchFrames === C.totalFrames && C.totalFrames ? ' (all)' : ' (MISMATCH, see export)')],
+    ['Samples', S.samples.length + ' every ' + SAMPLE_S + ' s' + (A.pausedSamples ? ' · ' + A.pausedSamples + ' paused/hidden (excluded from FPS stats)' : '') + (A.noFrameSamples ? ' · ' + A.noFrameSamples + ' with under 3 frames (excluded)' : '')]
+  ];
+  $('sumTable').innerHTML = rows.map(r => '<tr><td>' + r[0] + '</td><td>' + r[1] + '</td></tr>').join('') +
+    '<tr><td colspan="2" style="color:#9fb2c3;font-size:.85rem">Throttling = first time the ' + fmt(A.rollWin) + ' rolling FPS drops 15% or more below the ' + winTxt + ' baseline and stays there for ' + fmt(A.rollWin) + ' (or to the end). <b>Thermal state is inferred from FPS, not measured</b> — a web page cannot read device temperature.' +
+    (A.chargingChanged ? '<br><span class="flag">Charging state changed during the run — battery figures are not a clean reading.</span>' : '') + '</td></tr>';
+  const fl = S.events.filter(e => ['flag','charging','visibility','error','wakelock','battery','quality','buffer','auto'].includes(e.type));
+  $('autoLog').innerHTML = AUTO ? autoLogHtml() : '';
+  $('benchSum').innerHTML = B ? benchHtml() : '';
+  $('flagList').innerHTML = (S.flags.length ? '<p class="note" style="font-size:.85rem">Battery marks (20% / 10%) are <b>draft marks (team note M-750099), not proven limits</b>.</p>' : '<p class="note">No battery marks hit.</p>') +
+    fl.map(e => '<div class="ev ' + (e.type === 'flag' || e.type === 'charging' ? 'flag' : '') + '">[' + fmt(e.t) + '] ' + (e.type === 'flag' ? '⚑ DRAFT MARK: ' : '') + e.msg + '</div>').join('');
+  drawChart(A); $('sumText').value = textSummary(A, winTxt, endTxt);
+}
+function textSummary(A, winTxt, endTxt){
+  const L = [], li = C.last;
+  L.push('S24 game-scene benchmark — ' + new Date().toLocaleString());
+  L.push('Run: ' + fmt(A.dur) + (AUTO ? ' (auto-tune, cap ' : ' of ') + fmt(S.durS) + (AUTO ? ')' : '') + (S.reason === 'stopped' ? ' (stopped early)' : '') + ', ' + S.mode + ', buffer ' + S.info.canvasPx);
+  L.push('Tester: ' + S.tester.location + ', apps ' + S.tester.background_apps + ', charging ' + (S.tester.charging_reported ? 'yes' : 'no'));
+  L.push('Load: ' + loadLine());
+  if (AUTO) autoTextLines().forEach(x => L.push(x));
+  if (B) benchTextLines().forEach(x => L.push(x));
+  L.push('Budget counted: ' + (li ? li.draws_main + ' draws, ' + li.tris_geometry + ' tris, ' + li.lights_active + ' lights, ' + li.shadow_passes + ' shadow passes (' + li.shadow_pass_sizes.join(' ') + '), ' + li.particles_live + ' particles' : 'none') + '; ' + C.matchFrames + '/' + C.totalFrames + ' frames matched');
+  L.push('Battery: ' + (A.bS == null ? 'Battery API not available' : (A.bS*100).toFixed(0) + '% -> ' + (A.bE*100).toFixed(0) + '%, drop ' + A.drop.toFixed(1) + ' pts' + (A.dur >= 60 ? ' (' + A.perHour.toFixed(1) + ' %/h)' : '')) + ' [' + S.batt.api + ']');
+  L.push('FPS avg ' + (A.fpsOverall == null ? 'n/a' : A.fpsOverall.toFixed(1)) + ' | ' + winTxt + ': ' + (A.fpsStart == null ? 'n/a' : A.fpsStart.toFixed(1)) + ' | ' + endTxt + ': ' + (A.fpsEnd == null ? 'n/a' : A.fpsEnd.toFixed(1)));
+  L.push('Throttling: ' + (A.throttleAt == null ? 'not detected' : 'set in at ' + fmt(A.throttleAt)) + ' (thermal state inferred from FPS, not measured)');
+  S.flags.forEach(f => L.push('DRAFT MARK (not a proven limit): ' + f.msg));
+  if (A.chargingChanged) L.push('WARNING: charging state changed during run - battery reading spoiled');
+  L.push('Designed and created by SlimeTrail Productions');
+  return L.join('\n');
+}
+function drawChart(A){
+  const c = $('chart'), dpr = window.devicePixelRatio || 1; c.width = c.clientWidth * dpr; c.height = c.clientHeight * dpr;
+  const ctx = c.getContext('2d'), w = c.width, h = c.height, padL = 40*dpr, padR = 40*dpr, padT = 12*dpr, padB = 26*dpr, pw = w - padL - padR, ph = h - padT - padB;
+  ctx.fillStyle = '#0f1922'; ctx.fillRect(0,0,w,h);
+  const data = S.samples, T = Math.max(A.dur, 1), fmax = Math.max(10, ...data.map(s => s.fps_avg || 0)) * 1.1, bat = data.filter(s => s.battery_pct != null);
+  const bmin = bat.length ? Math.max(0, Math.floor(Math.min(...bat.map(s=>s.battery_pct)) - 2)) : 0, bmax = bat.length ? Math.min(100, Math.ceil(Math.max(...bat.map(s=>s.battery_pct)) + 2)) : 100;
+  const X = t => padL + t / T * pw;
+  ctx.strokeStyle = '#22313f'; ctx.lineWidth = 1; ctx.fillStyle = '#9fb2c3'; ctx.font = (10*dpr) + 'px sans-serif';
+  for (let i = 0; i <= 4; i++) { const y = padT + ph * i / 4; ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL+pw, y); ctx.stroke();
+    ctx.textAlign = 'right'; ctx.fillText(Math.round(fmax * (1 - i/4)), padL - 4*dpr, y + 3*dpr);
+    if (bat.length) { ctx.textAlign = 'left'; ctx.fillText((bmax - (bmax - bmin) * i / 4).toFixed(bmax - bmin < 8 ? 1 : 0) + '%', padL + pw + 4*dpr, y + 3*dpr); } }
+  ctx.textAlign = 'center'; for (let i = 0; i <= 4; i++) ctx.fillText(fmt(T * i / 4), X(T * i / 4), h - 8*dpr);
+  ctx.strokeStyle = '#4fc3a1'; ctx.lineWidth = 2*dpr; ctx.beginPath(); let st = false;
+  data.forEach(s => { if (s.fps_avg == null) { st = false; return; } const x = X(s.t_s), y = padT + ph * (1 - s.fps_avg / fmax); st ? ctx.lineTo(x,y) : ctx.moveTo(x,y); st = true; }); ctx.stroke();
+  if (bat.length) { ctx.strokeStyle = '#ffb347'; ctx.beginPath(); bat.forEach((s,i) => { const x = X(s.t_s), y = padT + ph * (1 - (s.battery_pct - bmin) / Math.max(1, bmax - bmin)); i ? ctx.lineTo(x,y) : ctx.moveTo(x,y); }); ctx.stroke(); }
+  else { ctx.fillStyle = '#ffb347'; ctx.textAlign = 'left'; ctx.fillText('Battery API not available', padL + 6*dpr, padT + 12*dpr); }
+  if (A.throttleAt != null) { ctx.strokeStyle = '#ff5d5d'; ctx.setLineDash([6*dpr, 4*dpr]); ctx.beginPath(); ctx.moveTo(X(A.throttleAt), padT); ctx.lineTo(X(A.throttleAt), padT+ph); ctx.stroke(); ctx.setLineDash([]); }
+  S.flags.forEach(f => { ctx.fillStyle = '#ffb347'; ctx.fillRect(X(f.t) - 1*dpr, padT, 2*dpr, ph); });
+}
+
+// ---------- AUTO-TUNE (?auto=1, see auto-tune.md) ----------
+// Finds the highest load that holds 60 fps, then proves it. Everything here is inert unless AUTO is non-null, which only happens with ?auto=1.
+//  * Load level L is a multiplier (0.25-4). Steps are MULTIPLICATIVE: up = L x (1+s), down = L / (1+s), so an up then a down at the same step returns exactly to L.
+//  * Every WIN_S seconds the window is graded: 1% low >= 58 fps = held 60 -> step up, else step down. Step starts at 10% and halves on every direction reversal (min 2.5%).
+//  * A step that would leave 0.25-4 changes nothing, is logged as clamped, and counts as a reversal (so the step still shrinks and the run can finish).
+//  * SETTLED = step is at 2.5% and the last N windows (N = settle time / window, 3 by default) all sit within one 2.5% step of each other (the load is bouncing
+//    between one passing and one failing level, it is not climbing or falling). Settled level = the highest passing level among those windows.
+//  * HOLD: the page moves to the settled level and keeps grading windows. A passing window changes nothing. A failing window backs off one 2.5% step, logs a hold
+//    restart, and the 20-minute clock starts again at the new level. It never steps up during the hold. Done = one level held HOLD_S straight.
+//  * Frames around a load change (the rebuild, new shader programs, first draws) are not graded: skipFrames frames are dropped and the window clock starts after.
+const r2 = x => Math.round(x*100)/100, r3 = x => Math.round(x*1000)/1000, r4 = x => Math.round(x*10000)/10000;
+function autoInit(maxFrag){
+  const P = AUTO_P, A = { P, maxFrag, test:null, startLevel:LOAD.multiplier, level:LOAD.multiplier, step:P.firstStep, lastDir:0, phase:'tuning', win:{ t0:null, d:[] }, skip:P.skipFrames, skipped:0,
+    windows:[], hist:[], adjustments:[], settled:null, holdStartT:null, firstHoldT:null, holdAttempts:[], restarts:[], interruptions:0, heldLevel:null, heldAt:null, finish:null, capLogged:false, discarded:0 };
+  if (AUTO_TEST) { const thr = (qs.get('thr') || '').split(',').filter(Boolean).map(x => x.split(':').map(Number)).filter(x => x.length === 2 && isFinite(x[0]) && isFinite(x[1])).sort((a,b) => a[0]-b[0]);
+    const c = parseFloat(qs.get('ceil')); A.test = { ceil:isFinite(c) ? c : 1.3, thr, acc:0, n:0, last:performance.now(), fed:0 }; }
+  return A;
+}
+function autoTargets(level){ return loadTargets(level, AUTO.maxFrag); }
+function autoApply(level){ // change the live load. syncQuality() rebuilds on the next frame, only what changed (draw plan, light program).
+  const A = AUTO, t = autoTargets(level);
+  A.level = level; LOAD.multiplier = level; QUALITY.draws = t.draws; QUALITY.tris = t.tris; QUALITY.lights = t.lights; QUALITY.particles = t.particles; // shadow tier untouched
+  if (t.lights_capped && !A.capLogged) { A.capLogged = true; logEvent('load', 'Lights capped at ' + t.lights_cap + ' (wanted ' + t.lights_requested + ') by MAX_FRAGMENT_UNIFORM_VECTORS=' + A.maxFrag); }
+  A.win = { t0:null, d:[] }; A.skip = A.P.skipFrames; return t;
+}
+function autoStats(d){ const n = d.length; if (n < 3) return null; let sum = 0; for (const x of d) sum += x; const s = d.slice().sort((a,b) => b-a), k = Math.max(1, Math.floor(n*0.01)); let t = 0; for (let i = 0; i < k; i++) t += s[i];
+  return { n, avg:n / (sum/1000), low:1000 / (t/k) }; }
+function autoStartWin(){ const A = AUTO, w = A.win; if (w.t0 != null) return; w.t0 = elapsed();
+  if (A.phase === 'settled') A.phase = 'holding';
+  if (A.phase === 'holding' && A.holdStartT == null) { A.holdStartT = w.t0; if (A.firstHoldT == null) A.firstHoldT = w.t0; A.holdAttempts.push({ level:r4(A.level), start_s:r1(w.t0), end_s:null, held_s:null, windows:0, outcome:'in progress' }); } }
+function autoFeed(d){ const A = AUTO; if (A.skip > 0) { A.skip--; A.skipped++; return; } autoStartWin(); A.win.d.push(d); }
+function autoAfterFrame(dFrame, keyBefore){ const A = AUTO;
+  if (dFrame !== null) { if (A.test) { if (A.skip > 0) { A.skip--; A.skipped++; } } else autoFeed(dFrame); }
+  if (G.applied !== keyBefore) A.skip = A.P.skipFrames; } // the scene was rebuilt in this frame: drop this frame's successors (the rebuild cost shows up in the next delta)
+function autoInterrupt(why){ const A = AUTO; if (!A || A.phase === 'done' || !S.running) return;
+  A.win = { t0:null, d:[] }; A.skip = A.P.skipFrames; A.hist = [];
+  if (A.phase === 'holding' && A.holdStartT != null) { const att = A.holdAttempts[A.holdAttempts.length-1], e = elapsed(); att.end_s = r1(e); att.held_s = r1(e - A.holdStartT); att.outcome = 'interrupted (' + why + '): clock restarts at the same level';
+    A.holdStartT = null; A.interruptions++; logEvent('auto', 'Hold clock restarted at the same level (' + why + ')'); }
+  else logEvent('auto', 'Window discarded (' + why + ')'); }
+function autoMove(e, rec, nl, kind, why, st){
+  const A = AUTO, old = A.level, t = autoApply(nl); rec.action = kind;
+  const adj = { t_s:r1(e), old_load:r4(old), new_load:r4(nl), kind, reason:why, window_avg_fps:r1(st.avg), window_1pct_low_fps:r1(st.low), step_pct:r2(A.step*100), targets:{ draws:t.draws, tris:t.tris, lights:t.lights, particles:t.particles } };
+  A.adjustments.push(adj); logEvent('auto', fmt(e) + ' load ' + r4(old) + 'x -> ' + r4(nl) + 'x (' + kind + '; window avg ' + r1(st.avg) + ' fps, 1% low ' + r1(st.low) + ', step ' + r2(A.step*100) + '%)'); return adj; }
+function autoGrade(e){
+  const A = AUTO, P = A.P, w = A.win; A.win = { t0:null, d:[] };
+  const st = autoStats(w.d); if (!st) { A.discarded++; logEvent('auto', 'Window ending ' + fmt(e) + ' discarded (under 3 frames)'); return; }
+  const pass = st.low >= P.passLow, lvl = A.level;
+  const rec = { n:A.windows.length + 1, t_start_s:r1(w.t0), t_end_s:r1(e), level:r4(lvl), step_pct_before:r2(A.step*100), phase:A.phase, frames:st.n, avg_fps:r1(st.avg), low_1pct_fps:r1(st.low), held_60:pass, action:'' };
+  A.windows.push(rec);
+  if (A.phase === 'holding') return autoGradeHold(e, rec, st, pass, w);
+  // ---- tuning ----
+  const dir = pass ? 1 : -1; if (A.lastDir !== 0 && dir !== A.lastDir) A.step = Math.max(P.minStep, A.step / 2); A.lastDir = dir;
+  A.hist.push({ lv:lvl, pass });
+  const N = Math.max(1, Math.ceil(P.settleS / P.winS - 1e-9));
+  if (A.step <= P.minStep * (1 + 1e-9) && A.hist.length >= N) {
+    const last = A.hist.slice(-N), hi = Math.max(...last.map(x => x.lv)), lo = Math.min(...last.map(x => x.lv));
+    if (hi / lo <= (1 + P.minStep) * (1 + 1e-9)) {
+      const passed = last.filter(x => x.pass).map(x => x.lv);
+      if (passed.length) {
+        const sl = Math.max(...passed); A.settled = { level:r4(sl), at_s:r1(e), windows_used:N, band:[r4(lo), r4(hi)], level_when_settled:r4(lvl) }; A.phase = 'settled'; A.holdStartT = null;
+        logEvent('auto', 'SETTLED at ' + r4(sl) + 'x (' + fmt(e) + '); the last ' + N + ' windows stayed within ' + r4(lo) + 'x - ' + r4(hi) + 'x. Hold starts.');
+        if (Math.abs(sl - lvl) > 1e-12) autoMove(e, rec, sl, 'settle', 'settled: hold the highest passing level of the last ' + N + ' windows', st); else rec.action = 'settled (level unchanged)';
+        return;
+      }
+      if (lvl <= LOAD_MIN * (1 + 1e-9)) { rec.action = 'fail at floor'; A.finish = 'floor_fail'; A.phase = 'done'; logEvent('auto', 'No window held 60 fps even at ' + LOAD_MIN + 'x: auto-tune cannot settle'); return; }
+    }
+  }
+  let nl = pass ? lvl * (1 + A.step) : lvl / (1 + A.step); nl = Math.min(LOAD_MAX, Math.max(LOAD_MIN, nl));
+  if (Math.abs(nl - lvl) < 1e-12) { A.step = Math.max(P.minStep, A.step / 2); rec.action = 'clamped at ' + (pass ? LOAD_MAX : LOAD_MIN) + 'x (no change, counts as a reversal)'; logEvent('auto', fmt(e) + ' clamped at ' + r4(lvl) + 'x; step now ' + r2(A.step*100) + '%'); return; }
+  autoMove(e, rec, nl, pass ? 'up' : 'down', pass ? 'window held 60 fps (1% low >= ' + P.passLow + ')' : 'window missed 60 fps (1% low < ' + P.passLow + ')', st);
+}
+function autoGradeHold(e, rec, st, pass, w){
+  const A = AUTO, P = A.P, att = A.holdAttempts[A.holdAttempts.length-1], lvl = A.level; att.windows++;
+  if (pass) {
+    rec.action = 'hold: pass';
+    if (e - A.holdStartT >= P.holdS) { att.end_s = r1(e); att.held_s = r1(e - A.holdStartT); att.outcome = 'complete'; A.heldLevel = lvl; A.heldAt = r1(e); A.phase = 'done'; A.finish = 'auto_done'; rec.action = 'hold complete';
+      logEvent('auto', 'HOLD COMPLETE: ' + r4(lvl) + 'x held ' + fmt(e - A.holdStartT) + ' straight (' + fmt(e) + ' since start)'); }
+    return;
+  }
+  const nl = Math.max(LOAD_MIN, lvl / (1 + P.minStep));
+  att.end_s = r1(e); att.held_s = r1(e - A.holdStartT);
+  if (Math.abs(nl - lvl) < 1e-12) { att.outcome = 'failed at floor'; rec.action = 'hold fail at floor'; A.finish = 'floor_fail'; A.phase = 'done'; logEvent('auto', 'Hold window failed at the lowest load ' + LOAD_MIN + 'x: no valid result'); return; }
+  att.outcome = 'restarted: window missed 60 fps';
+  const adj = autoMove(e, rec, nl, 'hold-backoff', 'hold window missed 60 fps (1% low < ' + P.passLow + '): back off one ' + r2(P.minStep*100) + '% step and restart the hold clock', st);
+  const rs = { restart_no:A.restarts.length + 1, t_s:r1(e), window_avg_fps:r1(st.avg), window_1pct_low_fps:r1(st.low), old_load:adj.old_load, new_load:adj.new_load, held_before_restart_s:att.held_s };
+  A.restarts.push(rs); A.holdStartT = null; logEvent('auto', 'HOLD RESTART #' + rs.restart_no + ' at ' + fmt(e) + ': level ' + rs.old_load + 'x -> ' + rs.new_load + 'x, window avg ' + rs.window_avg_fps + ' fps, 1% low ' + rs.window_1pct_low_fps + '; the ' + fmt(P.holdS) + ' clock starts over');
+}
+function autoTestModel(level){ const T = AUTO.test; if (typeof window.__autotestModel === 'function') return window.__autotestModel(level, elapsed(), T);
+  if (level <= T.ceil + 1e-9) return { avg:60, low:59.4 }; const avg = Math.max(5, 60 * T.ceil / level); return { avg, low:avg * 0.9 }; }
+function autoTestFeed(){ // TEST ONLY (?auto=1&autotest=1): replaces real frame times with a model whose fps falls once the load passes a ceiling
+  const A = AUTO, T = A.test, now = performance.now();
+  if (A.skip > 0 || G.applied !== qKey()) { T.last = now; return; }
+  const first = A.win.t0 == null, dt = first ? 0.25 : Math.min(5, (now - T.last) / 1000); T.last = now;
+  if (A.phase === 'holding' && A.firstHoldT != null) { const th = elapsed() - A.firstHoldT; while (T.thr.length && T.thr[0][0] <= th) { T.ceil = T.thr.shift()[1]; logEvent('auto', 'TEST: simulated throttle, ceiling is now ' + T.ceil + 'x'); } }
+  autoStartWin(); const m = autoTestModel(A.level); T.acc += m.avg * dt; const k = Math.floor(T.acc); T.acc -= k;
+  const slow = 1000 / m.low, base = Math.max(0.5, (100000 / m.avg - slow) / 99);
+  for (let i = 0; i < k; i++) { T.n++; A.win.d.push(T.n % 100 === 0 ? slow : base); T.fed++; }
+}
+function autoTick(e){
+  const A = AUTO; if (A.phase === 'done' && !A.finish) return;
+  if (!A.finish) { if (A.test) autoTestFeed(); if (A.win.t0 != null && e - A.win.t0 >= A.P.winS) autoGrade(e); }
+  autoBarUpdate(e);
+  if (A.finish) finish(A.finish);
+}
+function autoRemain(e){ const A = AUTO; return A.phase === 'holding' && A.holdStartT != null ? fmt(Math.max(0, A.P.holdS - (e - A.holdStartT))) : (A.phase === 'done' ? '0:00' : 'tuning'); }
+function autoBarUpdate(e){ const A = AUTO, w = A.win;
+  $('autoBar').textContent = 'AUTO ' + (A.test ? '(TEST) ' : '') + A.phase.toUpperCase() + ' · load ' + r3(A.level) + 'x · step ' + r2(A.step*100) + '% · window ' + (w.t0 == null ? 'waiting' : Math.min(A.P.winS, Math.round(e - w.t0)) + '/' + A.P.winS + ' s') +
+    (A.phase === 'holding' && A.holdStartT != null ? ' · hold ' + fmt(e - A.holdStartT) + '/' + fmt(A.P.holdS) : '') + (A.settled ? ' · settled ' + A.settled.level + 'x' : '') + ' · restarts ' + A.restarts.length + ' · adjustments ' + A.adjustments.length; }
+function autoResult(){
+  const A = AUTO, valid = A.heldLevel != null, total = S.actualS != null ? S.actualS : (S.running ? elapsed() : 0);
+  const why = valid ? 'ok' : !S.done ? 'in progress' : S.reason === 'stopped' ? 'run stopped early before any level held ' + fmt(A.P.holdS) + ' straight' : S.reason === 'time_cap' ? 'time cap reached before any level held ' + fmt(A.P.holdS) + ' straight' :
+    S.reason === 'floor_fail' ? '60 fps not held even at ' + LOAD_MIN + 'x' : 'run ended (' + S.reason + ') before any level held ' + fmt(A.P.holdS) + ' straight';
+  return { valid, status:valid ? 'valid' : (S.done ? 'not valid' : 'in progress'), why, final_held_level:valid ? r4(A.heldLevel) : null, hold_restarts:A.restarts.length, total_run_s:r1(total),
+    hold_completed_at_s:A.heldAt, held_for_s:valid ? A.P.holdS : null, first_settled_level:A.settled ? A.settled.level : null, first_settled_at_s:A.settled ? A.settled.at_s : null,
+    level_when_stopped:r4(A.level), end_reason:S.reason || null, test_mode:!!A.test }; }
+function autoExport(){
+  const A = AUTO, P = A.P;
+  return { enabled:true, test_mode:A.test ? 'SYNTHETIC frame times (?autotest=1), not real data' : false,
+    params:{ window_s:P.winS, pass_rule:'window 1% low fps >= ' + P.passLow + ' (1% low = mean of the worst 1% of frame times, at least 1 frame, as fps)', first_step_pct:P.firstStep*100, min_step_pct:P.minStep*100,
+      step_rule:'multiplicative: up = load x (1+step), down = load / (1+step); halve the step on every direction reversal; a clamped step counts as a reversal',
+      settle_rule:'step at min AND the last ' + Math.max(1, Math.ceil(P.settleS / P.winS - 1e-9)) + ' windows (' + P.settleS + ' s) all within one min step of each other; settled level = highest passing level among them',
+      hold_rule:'hold ' + P.holdS + ' s at ONE level; a failing hold window backs off one min step and restarts the hold clock; never steps up during the hold',
+      settle_s:P.settleS, hold_s:P.holdS, start_level:A.startLevel, start_source:LOAD.source, load_range:[LOAD_MIN, LOAD_MAX], rebuild_frames_skipped_after_each_change:P.skipFrames, lights_cap:autoTargets(A.level).lights_cap },
+    phase:A.phase, current_level:r4(A.level), current_step_pct:r2(A.step*100),
+    result:autoResult(), settled:A.settled, hold_restarts:A.restarts.length, hold_restart_log:A.restarts, hold_attempts:A.holdAttempts, hold_interruptions:A.interruptions,
+    adjustments:A.adjustments, windows:A.windows, windows_discarded:A.discarded, frames_skipped_for_rebuilds:A.skipped, synthetic_frames_fed:A.test ? A.test.fed : null }; }
+function autoRows(){ const A = AUTO, R = autoResult(); return [
+  ['Auto-tune result', (A.test ? 'SIMULATED (autotest). ' : '') + (R.valid ? 'VALID: ' + R.final_held_level + 'x held ' + fmt(A.P.holdS) + ' straight' : (R.status === 'in progress' ? 'in progress' : 'NOT VALID: ' + R.why))],
+  ['Final held level', R.final_held_level == null ? 'none (no level held ' + fmt(A.P.holdS) + ' straight)' : R.final_held_level + 'x (completed at ' + fmt(R.hold_completed_at_s) + ')'],
+  ['Hold restarts', String(R.hold_restarts)],
+  ['Total run time', fmt(R.total_run_s)],
+  ['First settled level', A.settled ? A.settled.level + 'x at ' + fmt(A.settled.at_s) : 'never settled'],
+  ['Adjustments', A.adjustments.length + ' (log below)'],
+  ['FPS rows above', 'In auto mode the load changes during the run, so the start/end/throttling rows compare different loads. Use the auto-tune rows.'] ]; }
+function autoLogHtml(){ const A = AUTO, R = autoResult(), td = x => '<td style="padding:4px 6px;border-bottom:1px solid #22313f">' + x + '</td>';
+  let h = '<h2>Auto-tune adjustment log</h2><p class="note" style="font-size:.85rem">Step = ' + A.P.firstStep*100 + '% first, halved on each reversal, min ' + A.P.minStep*100 + '%. Window = ' + A.P.winS + ' s. Held = window 1% low &ge; ' + A.P.passLow + ' fps.</p>' +
+    '<table class="sum" style="font-size:.85rem"><tr><td>time</td><td>old &rarr; new</td><td>avg fps</td><td>1% low</td><td>why</td></tr>' +
+    (A.adjustments.length ? A.adjustments.map(a => '<tr>' + td(fmt(a.t_s)) + td(a.old_load + ' &rarr; ' + a.new_load) + td(a.window_avg_fps) + td(a.window_1pct_low_fps) + td(a.kind + ' (step ' + a.step_pct + '%)') + '</tr>').join('') : '<tr><td colspan="5">no adjustments</td></tr>') + '</table>';
+  h += '<p class="note" style="font-size:.9rem">' + (A.settled ? 'Settled at <b>' + A.settled.level + 'x</b> at ' + fmt(A.settled.at_s) + '. ' : 'Never settled. ') +
+    (R.valid ? 'Final held level <b>' + R.final_held_level + 'x</b>, ' + R.hold_restarts + ' hold restart(s), total run time ' + fmt(R.total_run_s) + '.' : '<b>Result NOT valid</b> (' + R.why + '). No held level is reported.') + '</p>';
+  if (A.restarts.length) h += '<p class="note" style="font-size:.85rem">Hold restarts: ' + A.restarts.map(r => '#' + r.restart_no + ' at ' + fmt(r.t_s) + ' (' + r.old_load + 'x &rarr; ' + r.new_load + 'x, avg ' + r.window_avg_fps + ' fps, 1% low ' + r.window_1pct_low_fps + ')').join('; ') + '</p>';
+  return h; }
+function autoTextLines(){ const A = AUTO, R = autoResult(), L = [];
+  L.push('AUTO-TUNE' + (A.test ? ' (SIMULATED, ?autotest: synthetic frame times)' : '') + ': ' + (R.valid ? 'VALID, final held level ' + R.final_held_level + 'x held ' + fmt(A.P.holdS) + ' straight' : 'NOT VALID (' + R.why + '), no held level reported') + '; hold restarts ' + R.hold_restarts + '; total run time ' + fmt(R.total_run_s));
+  L.push('Auto-tune settled: ' + (A.settled ? A.settled.level + 'x at ' + fmt(A.settled.at_s) : 'never') + '; window ' + A.P.winS + ' s, held = 1% low >= ' + A.P.passLow + ' fps, step ' + A.P.firstStep*100 + '% halving to ' + A.P.minStep*100 + '% (multiplicative)');
+  L.push('Auto-tune adjustments (time | old -> new | window avg fps | 1% low | why):');
+  A.adjustments.forEach(a => L.push('  ' + fmt(a.t_s) + ' | ' + a.old_load + ' -> ' + a.new_load + ' | ' + a.window_avg_fps + ' | ' + a.window_1pct_low_fps + ' | ' + a.kind + ', step ' + a.step_pct + '%'));
+  A.restarts.forEach(r => L.push('  HOLD RESTART #' + r.restart_no + ' at ' + fmt(r.t_s) + ': ' + r.old_load + ' -> ' + r.new_load + ', avg ' + r.window_avg_fps + ' fps, 1% low ' + r.window_1pct_low_fps));
+  return L; }
+
+
+// =====================================================================================
+// BENCH (default mode of game-scene.html): ONE TAP, HARD CAP 10:00 of wall time from the tap, one result file.
+//  1. ISOLATED SWEEPS, one 45 s slot per axis, in order: draws, tris, lights, layers (see-through overdraw), particles.
+//     The axis climbs fixed multiplicative steps (SWEEPS) with everything else at SWEEP_BASE; each step is one 5 s window
+//     (after 4 rebuild frames are dropped). It stops at the first window whose 1% low is under 58 fps. Recorded: every step,
+//     the last passing and the first failing value. No failure inside the slot or the step list (lights stop at the uniform
+//     cap) = "no break up to X".
+//  2. FULL SCENE (everything + textures + skinned characters + GameLogicLoad.start({bodiesPerWorker:2000})): 10 s windows from 1x.
+//     Fail: next = load / 1.25 (floor 0.05). After the first pass below a fail: geometric bisection of [pass, fail] until the gap is
+//     2.5% or less. Ceiling = highest passing load. 1x passes = ceiling 1x. The floor fails = FAILED-FLOOR (held at the floor).
+//     The search must end by cap - hold (7:00); if it runs out, the best pass so far is used (SEARCH-CUT-SHORT) or, with no pass,
+//     the lowest load tried (NO-PASS-BEFORE-DEADLINE).
+//  3. HOLD 3 min at the ceiling, timeline every 10 s (fps avg, 1% low, worst frame, ticksPerSecond, worstTickMs).
+//  4. One result JSON downloaded ONCE (Blob + anchor) at the end, at the hard cap, or on Stop. GameLogicLoad.stop() is called then
+//     (and on pagehide). ?autotest=1 = synthetic frame times and time scale ?ts= (default 0.25); ?sbrk=axis:value,... and ?sceil=
+//     set where the simulated fps falls; ?trs= (test only) draws a scaled-down scene so software GL keeps up. Never use it for real results; the file says SIMULATED.
+// =====================================================================================
+function benchE(){ return (performance.now() - S.tapT) / 1000; }
+const rn = (x, k) => x == null || !isFinite(x) ? null : Math.round(x*k)/k;
+function benchInit(){
+  const maxFrag = gl.getParameter(gl.MAX_FRAGMENT_UNIFORM_VECTORS);
+  return { P:BP, test:BENCH_TEST ? simParams() : null, maxFrag, lightsCap:loadTargets(1, maxFrag).lights_cap, phase:'sweep', axisI:-1, stepI:0, axisT0:0, level:1, value:null, cur:null, cfg:null,
+    win:{ t0:null, d:[] }, skip:BP.skipFrames, discarded:0, sweeps:[], full:{ steps:[], lo:null, hi:null, ceiling:null, flag:null, why:null, started_s:null, done_s:null, deadline_s:BP.capS - BP.holdS },
+    hold:{ level:null, start_s:null, end_s:null, planned_s:null, timeline:[], tl:{ t0:null, d:[] } },
+    gl:{ module:'game-logic-load.js', present:!!(window.GameLogicLoad && typeof window.GameLogicLoad.start === 'function'), start_options:{ bodiesPerWorker:BP.gameLogicBodies }, started:false, start_returned:null, started_s:null,
+      stop_called:false, stop_returned:null, stop_reason:null, final:null, error:null, samples:[] },
+    battery:{ start:null, end:null }, downloaded:0, fileName:null, resultObj:null, ceilCounts:null, endReason:null }; }
+function simParams(){ const brk = { draws:5378, tris:2531250, lights:21, layers:16, particles:524288 };
+  (qs.get('sbrk') || '').split(',').filter(Boolean).forEach(kv => { const [k, v] = kv.split(':'); if (k in brk && isFinite(+v)) brk[k] = +v; });
+  const c = parseFloat(qs.get('sceil')); return { brk, ceil:isFinite(c) ? c : 0.3, last:performance.now(), acc:0, n:0, fed:0 }; }
+function simModel(){ const T = B.test, ratio = B.phase === 'sweep' ? B.value / T.brk[B.cur.axis] : B.level / T.ceil;
+  if (ratio <= 1 + 1e-9) return { avg:60, low:59.4 }; const avg = Math.max(5, 60/ratio); return { avg, low:avg*0.9 }; }
+function benchPush(d){ const e = benchE();
+  if (B.phase === 'hold') { const tl = B.hold.tl; if (tl.t0 == null) tl.t0 = e; tl.d.push(d); }
+  else if (B.phase === 'sweep' || B.phase === 'full') { if (B.win.t0 == null) B.win.t0 = e; B.win.d.push(d); } }
+function benchAfterFrame(dFrame, keyBefore){
+  if (dFrame !== null) { if (B.skip > 0) { B.skip--; } else if (!B.test) benchPush(dFrame); }
+  if (G.applied !== keyBefore) B.skip = BP.skipFrames; } // the scene was rebuilt in this frame: drop the next frames
+function benchTestFeed(){ const T = B.test, now = performance.now();
+  if (B.skip > 0 || G.applied !== qKey()) { T.last = now; return; }
+  const first = (B.phase === 'hold' ? B.hold.tl.t0 : B.win.t0) == null, dt = first ? 0.25 : Math.min(5, (now - T.last)/1000); T.last = now;
+  const m = simModel(); T.acc += m.avg*dt; const k = Math.floor(T.acc); T.acc -= k;
+  const slow = 1000/m.low, base = Math.max(0.5, (100000/m.avg - slow)/99);
+  for (let i = 0; i < k; i++) { T.n++; benchPush(T.n % 100 === 0 ? slow : base); T.fed++; } }
+function testScaled(cfg){ if (TRS >= 1) return cfg; const c = Object.assign({}, cfg); c.draws = Math.max(100, Math.round(c.draws*TRS)); c.tris = Math.max(14*c.draws, 2*Math.round(c.tris*TRS/2));
+  c.particles = Math.round(c.particles*TRS);
+  for (let i = 0; i < 400; i++) { try { planScene(c.draws, c.tris, c.particles); break; } catch (e) { c.tris += 2002; } } // test only: nudge to a plannable triangle count
+  c.layers = c.layers ? Math.max(1, Math.round(c.layers*TRS)) : 0; c.chars = c.chars ? Math.max(1, Math.round(c.chars*TRS)) : 0; c.texLoad = c.texLoad*TRS; return c; }
+function benchSet(cfg){ Object.assign(QUALITY, testScaled(cfg)); B.cfg = Object.assign({}, cfg); B.win = { t0:null, d:[] }; B.skip = BP.skipFrames; if (B.test) B.test.last = performance.now(); }
+function sweepCfg(axis, v){ const c = Object.assign({}, SWEEP_BASE); if (axis === 'draws') { c.draws = v; c.tris = Math.max(SWEEP_BASE.tris, 14*v); } else if (axis === 'lights') c.lights = Math.min(v, B.lightsCap); else c[axis] = v; return c; }
+function fullCfg(m){ const t = loadTargets(m, B.maxFrag); return Object.assign({ draws:t.draws, tris:t.tris, lights:t.lights, particles:t.particles }, gameTargets(m)); }
+function benchNextAxis(){ const e = benchE(); B.axisI++;
+  if (B.axisI >= SWEEPS.length) return benchStartFull();
+  const ax = SWEEPS[B.axisI]; let steps = ax.steps;
+  if (ax.axis === 'lights') { steps = steps.filter(v => v < B.lightsCap); steps.push(B.lightsCap); }
+  B.cur = { axis:ax.axis, unit:ax.unit, baseline:Object.assign({}, SWEEP_BASE), planned_steps:steps, steps:[], result:null, start_s:rn(e, 10), end_s:null };
+  B.sweeps.push(B.cur); B.stepI = 0; B.axisT0 = e; B.value = steps[0]; benchSet(sweepCfg(ax.axis, steps[0]));
+  logEvent('bench', 'Sweep ' + ax.axis + ' starts at ' + steps[0]); }
+function benchCloseAxis(res){ const c = B.cur; c.result = res; c.end_s = rn(benchE(), 10); logEvent('bench', 'Sweep ' + c.axis + ': ' + res.note); benchNextAxis(); }
+function benchGradeSweep(st){ const c = B.cur, v = B.value, pass = st.low >= BP.passLow;
+  c.steps.push({ value:v, t_s:rn(benchE(), 10), frames:st.n, avg_fps:rn(st.avg, 10), low_1pct_fps:rn(st.low, 10), pass });
+  if (!pass) { const prev = c.steps.length > 1 ? c.steps[c.steps.length - 2] : null;
+    return benchCloseAxis({ break_found:true, last_pass:prev ? prev.value : null, last_pass_low_1pct:prev ? prev.low_1pct_fps : null, first_fail:v, first_fail_low_1pct:rn(st.low, 10),
+      note:prev ? 'breaks between ' + prev.value + ' (pass) and ' + v + ' (fail)' : 'failed at the first step (' + v + '): the break is at or below it' }); }
+  B.stepI++;
+  if (B.stepI >= c.planned_steps.length) return benchCloseAxis({ break_found:false, last_pass:v, last_pass_low_1pct:rn(st.low, 10), first_fail:null,
+    note:'no break up to ' + v + (c.axis === 'lights' && v >= B.lightsCap ? ' (the light uniform cap)' : ' (the last planned step)') });
+  B.value = c.planned_steps[B.stepI]; benchSet(sweepCfg(c.axis, B.value)); }
+function benchTimeoutAxis(){ const c = B.cur, passes = c.steps.filter(s => s.pass), lp = passes.length ? passes[passes.length - 1] : null;
+  benchCloseAxis({ break_found:false, timed_out:true, last_pass:lp ? lp.value : null, last_pass_low_1pct:lp ? lp.low_1pct_fps : null, first_fail:null,
+    note:lp ? 'no break within the ' + BP.sweepAxisS + ' s slot, up to ' + lp.value : 'no window completed inside the ' + BP.sweepAxisS + ' s slot (value ' + B.value + ')' }); }
+function benchStartFull(){ const e = benchE(); B.phase = 'full'; B.full.started_s = rn(e, 10); B.level = BP.fullStart; benchSet(fullCfg(B.level)); glStart();
+  logEvent('bench', 'Full scene starts at ' + B.level + 'x (search deadline ' + fmt(B.full.deadline_s) + ')'); }
+function benchGradeFull(st){ const F = B.full, lv = B.level, pass = st.low >= BP.passLow;
+  F.steps.push({ level:rn(lv, 1e4), t_s:rn(benchE(), 10), frames:st.n, avg_fps:rn(st.avg, 10), low_1pct_fps:rn(st.low, 10), pass, targets:Object.assign({}, B.cfg), game_logic:glSample('full') });
+  if (pass) F.lo = F.lo == null ? lv : Math.max(F.lo, lv); else F.hi = F.hi == null ? lv : Math.min(F.hi, lv);
+  if (pass && lv >= BP.fullStart - 1e-9) return benchCeiling(lv, null, 'held 60 fps at ' + lv + 'x, the highest level: no step-down');
+  let nl;
+  if (F.lo == null) { if (lv <= BP.floor + 1e-9) return benchCeiling(BP.floor, 'FAILED-FLOOR', 'no window held 60 fps, not even at the floor ' + BP.floor + 'x'); nl = Math.max(BP.floor, lv / BP.fullStepDown); }
+  else { if (F.hi / F.lo <= BP.refineRatio*(1 + 1e-9)) return benchCeiling(F.lo, null, 'bracket ' + rn(F.lo, 1e4) + 'x (pass) to ' + rn(F.hi, 1e4) + 'x (fail) is within ' + rn((BP.refineRatio - 1)*100, 100) + '%'); nl = Math.sqrt(F.lo*F.hi); }
+  nl = rn(nl, 1e4);
+  if (benchE() + BP.fullWinS + 0.5 > F.deadline_s) return benchFullDeadline();
+  B.level = nl; benchSet(fullCfg(nl)); }
+function benchFullDeadline(){ const F = B.full; if (F.lo != null) benchCeiling(F.lo, 'SEARCH-CUT-SHORT', 'search deadline reached; best passing load so far');
+  else { const tried = F.steps.map(s => s.level); benchCeiling(tried.length ? Math.min(...tried) : B.level, 'NO-PASS-BEFORE-DEADLINE', 'search deadline reached before any window passed'); } }
+function benchCeiling(lv, flag, why){ const F = B.full, e = benchE(); F.ceiling = rn(lv, 1e4); F.flag = flag; F.why = why; F.done_s = rn(e, 10);
+  B.phase = 'hold'; B.level = lv; const H = B.hold; H.level = F.ceiling; H.start_s = rn(e, 10); H.planned_s = rn(Math.max(0, Math.min(BP.holdS, BP.capS - e)), 10); H.tl = { t0:null, d:[] };
+  benchSet(fullCfg(lv)); logEvent('bench', 'CEILING ' + F.ceiling + 'x' + (flag ? ' [' + flag + ']' : '') + ' (' + why + '); hold ' + fmt(H.planned_s) + ' starts'); }
+function benchTimeline(e){ const H = B.hold, tl = H.tl, st = autoStats(tl.d), worst = tl.d.length ? Math.max(...tl.d) : null, gs = glSample('hold');
+  H.timeline.push({ t_s:rn(e, 10), t_hold_s:rn(e - H.start_s, 10), frames:tl.d.length, avg_fps:st ? rn(st.avg, 10) : null, low_1pct_fps:st ? rn(st.low, 10) : null, worst_frame_ms:rn(worst, 10),
+    held_60:st ? st.low >= BP.passLow : null, ticksPerSecond:gs ? gs.ticksPerSecond : null, worstTickMs:gs ? gs.worstTickMs : null, worstTickMsRecent:gs ? gs.worstTickMsRecent : null });
+  H.tl = { t0:e, d:[] }; const c = countsNow(); if (c) B.ceilCounts = c; }
+function benchTick(){ if (!S.running) return; const e = benchE();
+  if (e >= BP.capS) { benchBar(e); finish('hard_cap'); return; }
+  if (B.test) benchTestFeed();
+  if (B.phase === 'sweep') { if (e - B.axisT0 >= BP.sweepAxisS) benchTimeoutAxis(); else benchMaybeGrade(e, BP.sweepWinS); }
+  else if (B.phase === 'full') { if (e >= B.full.deadline_s) benchFullDeadline(); else benchMaybeGrade(e, BP.fullWinS); }
+  else if (B.phase === 'hold') { const H = B.hold; if (H.tl.t0 != null && e - H.tl.t0 >= BP.holdTickS) benchTimeline(e);
+    if (e - H.start_s >= H.planned_s) { if (H.tl.d.length >= 3) benchTimeline(e); benchBar(e); finish('bench_done'); return; } }
+  benchBar(e); }
+function benchMaybeGrade(e, len){ const w = B.win; if (w.t0 == null || e - w.t0 < len) return; const st = autoStats(w.d); B.win = { t0:null, d:[] };
+  if (!st) { B.discarded++; return; } if (B.phase === 'sweep') benchGradeSweep(st); else benchGradeFull(st); }
+function benchRemain(){ return fmt(Math.max(0, BP.capS - benchE())); }
+function benchBar(e){ const b = B; let s = 'BENCH ' + (b.test ? '(TEST x' + TS + ') ' : '') + b.phase.toUpperCase();
+  if (b.phase === 'sweep' && b.cur) s += ' ' + b.cur.axis + ' = ' + nf(b.value) + ' (step ' + (b.stepI + 1) + '/' + b.cur.planned_steps.length + ', slot ' + Math.round(e - b.axisT0) + '/' + BP.sweepAxisS + ' s)';
+  if (b.phase === 'full') s += ' load ' + r3(b.level) + 'x · steps ' + b.full.steps.length + (b.full.lo != null ? ' · best pass ' + r3(b.full.lo) + 'x' : '');
+  if (b.phase === 'hold') s += ' at ' + b.hold.level + 'x · ' + fmt(e - b.hold.start_s) + '/' + fmt(b.hold.planned_s);
+  const gs = b.gl.started && window.GameLogicLoad ? window.GameLogicLoad.stats() : null; if (gs && gs.ticksPerSecond != null) s += ' · logic ' + gs.ticksPerSecond.toFixed(1) + ' t/s, worst ' + (gs.worstTickMsRecent || 0).toFixed(1) + ' ms';
+  s += ' · cap in ' + benchRemain(); if (S.batt.charging) s += ' · PLUGGED IN (unplug for a clean battery reading)';
+  $('autoBar').textContent = s; }
+// ---- GameLogicLoad (game-logic-load.js, Game Logic lane). Loaded by a classic <script> in the page head; absent = logged, run continues.
+function glPick(s){ return s ? { running:s.running, ticksPerSecond:rn(s.ticksPerSecond, 100), ticksPerSecondMin:rn(s.ticksPerSecondMin, 100), worstTickMs:rn(s.worstTickMs, 100), worstTickMsRecent:rn(s.worstTickMsRecent, 100),
+  avgTickMsRecent:rn(s.avgTickMsRecent, 1000), missedTicks:s.missedTicks, totalTicks:s.totalTicks, bodies:s.bodies, workerCount:s.workerCount, error:s.error } : null; }
+function glStart(){ const g = B.gl, M = window.GameLogicLoad;
+  if (!M || typeof M.start !== 'function') { g.present = false; logEvent('gamelogic', 'game-logic-load.js not loaded (window.GameLogicLoad missing): no game-logic CPU load in this run'); return; }
+  g.present = true; try { g.start_returned = M.start({ bodiesPerWorker:BP.gameLogicBodies }); g.started = g.start_returned === true || M.isRunning(); g.started_s = rn(benchE(), 10);
+    logEvent('gamelogic', 'GameLogicLoad.start({bodiesPerWorker:' + BP.gameLogicBodies + '}) returned ' + g.start_returned); if (!g.started) g.error = (M.stats() || {}).error || 'start returned false'; }
+  catch (err) { g.error = err.message; logEvent('error', 'GameLogicLoad.start threw: ' + err.message); } }
+function glSample(phase){ const M = window.GameLogicLoad; if (!B || !B.gl.started || !M || B.gl.stop_called) return null; let s = null; try { s = M.stats(); } catch (e) {}
+  const o = glPick(s); if (o) { o.t_s = rn(benchE(), 10); o.phase = phase; B.gl.samples.push(o); } return o; }
+function glStop(why){ const g = B && B.gl, M = window.GameLogicLoad; if (!g || !g.started || g.stop_called || !M) return; g.stop_called = true; g.stop_reason = why;
+  try { g.stop_returned = M.stop(); g.final = glPick(M.stats()); } catch (e) { g.error = e.message; } try { logEvent('gamelogic', 'GameLogicLoad.stop() called (' + why + '), returned ' + g.stop_returned); } catch (e) {} }
+window.addEventListener('pagehide', () => glStop('pagehide'));
+function glAgg(a){ const t = a.map(s => s.ticksPerSecond).filter(x => x != null), w = a.map(s => s.worstTickMsRecent).filter(x => x != null), ws = a.map(s => s.worstTickMs).filter(x => x != null);
+  return { samples:a.length, ticksPerSecond_mean:t.length ? rn(t.reduce((x,y) => x + y, 0)/t.length, 100) : null, ticksPerSecond_min:t.length ? Math.min(...t) : null,
+    worstTickMs_max:ws.length ? Math.max(...ws) : null, worstTickMsRecent_max:w.length ? Math.max(...w) : null }; }
+function countsNow(){ const l = C.last, g = G.game || {}; if (!l) return null; const ti = texInfo();
+  return { load:rn(B.level, 1e4), measured:'counted from the GL calls of the last frame',
+    draws_total_camera:l.draws_main + l.game_tex_draws + l.game_skin_draws + l.game_layer_draws, draws_budget_scene:l.draws_main, draws_textured:l.game_tex_draws, draws_characters:l.game_skin_draws, draws_layers:l.game_layer_draws,
+    tris_geometry:l.tris_geometry, tris_textured:l.game_tris_textured, tris_characters:l.game_tris_skinned, tris_layers:l.game_tris_layers, tris_particle_quads:l.tris_particle_quads,
+    tris_total_camera:l.tris_geometry + l.game_tris_textured + l.game_tris_skinned + l.game_tris_layers + l.game_tris_skin_blobs, lights:l.lights_active,
+    layers:l.game_layer_draws, layers_by_type:g.layerInfo ? g.layerInfo.by_type : null, foliage_cards:g.layerInfo ? g.layerInfo.foliage_cards : 0, est_overdraw_screens:g.layerInfo ? g.layerInfo.est_overdraw_screens : 0,
+    particles:l.particles_live, texture_mb:ti.total_mb, material_textures:ti.material_textures, textures_by_size:ti.by_size, textured_props:ti.textured_props,
+    characters:l.game_skin_draws, bones_per_character:SKEL.length, total_bones:l.game_bones_drawn, tris_per_character:g.skin ? g.skin.tris : null,
+    shadow_passes:l.shadow_passes, shadow_pass_sizes:l.shadow_pass_sizes.join(','), art:ART }; }
+function benchBatteryStart(){ B.battery.start = { level:S.batt.level, charging:S.batt.charging, api:S.batt.api };
+  if (S.batt.charging) logEvent('charging', 'PLUGGED IN at the start: battery figures will not be a clean unplugged reading (run not blocked)'); }
+function benchFinish(reason){ if (B.endReason) return; B.endReason = reason;
+  if (B.phase === 'hold' && B.hold.tl.d.length >= 3) benchTimeline(benchE());
+  if (B.phase === 'hold') { B.hold.end_s = rn(benchE(), 10); const c = countsNow(); if (c) B.ceilCounts = c; }
+  glStop('run end: ' + reason); B.battery.end = { level:S.batt.level, charging:S.batt.charging, api:S.batt.api };
+  B.fileName = 's24-gamescene-result-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json';
+  B.resultObj = benchResult(reason); benchDownload(); }
+function benchDownload(){ if (B.downloaded) return; B.downloaded++; dl(B.fileName, JSON.stringify(B.resultObj, null, 2), 'application/json'); }
+// Save result button (end screen, every end reason): saves the SAME object under the SAME file name as the automatic download, so a blocked
+// auto-download on Android Chrome does not lose the run. Each tap saves the same file again; the automatic download still fires once.
+document.addEventListener('click', e => { if (!e.target || e.target.id !== 'saveResultBtn' || !B || !B.resultObj) return; B.manualSaves = (B.manualSaves || 0) + 1; dl(B.fileName, JSON.stringify(B.resultObj, null, 2), 'application/json'); });
+function benchResult(reason){ const F = B.full, H = B.hold, g = B.gl, tl = H.timeline, bs = B.battery.start || {}, be = B.battery.end || {};
+  const ok = tl.filter(x => x.low_1pct_fps != null), holdGl = g.samples.filter(s => s.phase === 'hold');
+  return { tool:'SlimeTrail S24 game-scene benchmark', file:B.fileName, build:BUILD, credits:'Designed and created by SlimeTrail Productions',
+    test_mode:B.test ? 'SIMULATED frame times (?autotest=1), time scale ' + TS + (TRS < 1 ? ', drawn scene scaled x' + TRS + ' (counts do not match the nominal loads)' : '') + ': NOT real data' : false,
+    started_at:S.info.startedAt, ended_at:new Date().toISOString(), total_duration_s:rn(benchE(), 10), end_reason:reason, hard_cap_s:BP.capS,
+    device:{ user_agent:navigator.userAgent, gpu:S.info.gpu, renderer:S.info.renderer, cores:S.info.cores, device_pixel_ratio:S.info.devicePixelRatio, css_viewport:S.info.cssViewport,
+      drawing_buffer:S.info.canvasPx, max_texture_size:S.info.maxTextureSize, max_fragment_uniform_vectors:B.maxFrag, shadow_tier:QUALITY.shadowTier, pixel_cost:LOAD.pixelCost },
+    battery:{ api:S.batt.api, start:B.battery.start, end:B.battery.end, plugged_in_at_start:bs.charging === true, plugged_in_at_end:be.charging === true,
+      charging_changed_during_run:S.events.some(e => e.type === 'charging' && /changed/.test(e.msg)), drop_pts:bs.level != null && be.level != null ? rn((bs.level - be.level)*100, 10) : null,
+      warning:bs.charging || be.charging ? 'PLUGGED IN during the run: battery figures are not a clean unplugged reading' : null },
+    art:{ textures:ART, see_through_layers:ART, characters:ART, note:'Asset loading is disabled (art seats stopped); every category uses procedural same-size STAND-IN art.' },
+    params:{ cap_s:BP.capS, sweep_slot_s:BP.sweepAxisS, sweep_window_s:BP.sweepWinS, full_window_s:BP.fullWinS, hold_s:BP.holdS, hold_timeline_every_s:BP.holdTickS, pass_rule:'window 1% low >= ' + BP.passLow + ' fps',
+      rebuild_frames_dropped:BP.skipFrames, sweep_baseline:SWEEP_BASE, sweep_steps:SWEEPS.map(s => ({ axis:s.axis, unit:s.unit, steps:s.axis === 'lights' ? B.sweeps.find(x => x.axis === 'lights')?.planned_steps || s.steps : s.steps })),
+      lights_cap:B.lightsCap, full_start:BP.fullStart, full_step_rule:'fail: load / ' + BP.fullStepDown + ' (floor ' + BP.floor + '); after a pass below a fail: geometric bisection until hi/lo <= ' + BP.refineRatio,
+      full_1x:{ budget:BASE_BUDGET, game:GAME_BASE }, game_logic_bodies_per_worker:BP.gameLogicBodies },
+    sweeps:B.sweeps.map(s => ({ axis:s.axis, unit:s.unit, baseline:s.baseline, start_s:s.start_s, end_s:s.end_s, steps:s.steps, result:s.result })),
+    full_scene:{ start_level:BP.fullStart, steps:F.steps, ceiling:F.ceiling, flag:F.flag, why:F.why, started_s:F.started_s, done_s:F.done_s, deadline_s:F.deadline_s },
+    hold:{ level:H.level, start_s:H.start_s, end_s:H.end_s, planned_s:H.planned_s, held_s:H.start_s != null ? rn((H.end_s != null ? H.end_s : benchE()) - H.start_s, 10) : null, timeline:tl,
+      summary:{ entries:tl.length, entries_holding_60:tl.filter(x => x.held_60).length, avg_fps_mean:ok.length ? rn(ok.reduce((a, x) => a + x.avg_fps, 0)/ok.length, 10) : null,
+        low_1pct_min:ok.length ? Math.min(...ok.map(x => x.low_1pct_fps)) : null, worst_frame_ms_max:tl.length ? Math.max(...tl.map(x => x.worst_frame_ms || 0)) : null } },
+    game_logic:{ module:g.module, present:g.present, start_options:g.start_options, start_returned:g.start_returned, started:g.started, started_s:g.started_s, stop_called:g.stop_called, stop_returned:g.stop_returned, stop_reason:g.stop_reason,
+      error:g.error, overall:glAgg(g.samples), during_hold:glAgg(holdGl), final_stats:g.final, samples:g.samples },
+    counts_at_ceiling:B.ceilCounts, generic_hook:HOOK,
+    budget_check:{ frames_counted:C.totalFrames, frames_matching_all_counted_numbers:C.matchFrames, first_mismatch:C.firstMismatch }, windows_discarded:B.discarded }; }
+function benchHtml(){ const R = B.resultObj; if (!R) return ''; const td = x => '<td>' + x + '</td>', F = R.full_scene, H = R.hold, gl_ = R.game_logic;
+  let h = '<button class="big" id="saveResultBtn">Save result</button><p class="note" style="font-size:.85rem">Saves ' + R.file + ' again (same file as the automatic download). Tap it if the download did not appear.</p>' +
+    '<h2>Benchmark result' + (R.test_mode ? ' <span class="flag">(SIMULATED test run, not real data)</span>' : '') + '</h2><table class="sum">';
+  R.sweeps.forEach(s => { const r = s.result || {}; h += '<tr>' + td('Sweep: ' + s.axis) + td(r.break_found ? 'breaks: ' + (r.last_pass == null ? 'none passed' : nf(r.last_pass) + ' passes (1% low ' + r.last_pass_low_1pct + ')') + ' · ' + nf(r.first_fail) + ' fails (1% low ' + r.first_fail_low_1pct + ')' : (r.note || 'not reached')) + '</tr>'; });
+  if (R.sweeps.length < SWEEPS.length) h += '<tr>' + td('Sweeps not reached') + td(SWEEPS.slice(R.sweeps.length).map(s => s.axis).join(', ')) + '</tr>';
+  h += '<tr>' + td('Full-scene ceiling') + td(F.ceiling == null ? 'not reached' : '<b>' + F.ceiling + 'x</b>' + (F.flag ? ' <span class="flag">[' + F.flag + ']</span>' : '') + ' after ' + F.steps.length + ' steps') + '</tr>';
+  h += '<tr>' + td('Hold') + td(H.level == null ? 'not reached' : H.level + 'x for ' + fmt(H.held_s) + ' of ' + fmt(H.planned_s) + ' · avg ' + H.summary.avg_fps_mean + ' fps · worst 1% low ' + H.summary.low_1pct_min + ' · ' + H.summary.entries_holding_60 + '/' + H.summary.entries + ' blocks held 60') + '</tr>';
+  h += '<tr>' + td('Game logic (2 workers)') + td(!gl_.present ? 'module not loaded' : !gl_.started ? 'not started' + (gl_.error ? ' (' + gl_.error + ')' : '') : 'ticks/s mean ' + gl_.overall.ticksPerSecond_mean + ' (min ' + gl_.overall.ticksPerSecond_min + ') · worst tick ' + gl_.overall.worstTickMs_max + ' ms · hold: ' + gl_.during_hold.ticksPerSecond_mean + ' t/s, worst ' + gl_.during_hold.worstTickMsRecent_max + ' ms · stop() ' + (gl_.stop_called ? 'called' : 'NOT called')) + '</tr>';
+  const c = R.counts_at_ceiling; if (c) h += '<tr>' + td('At the ceiling') + td(nf(c.draws_total_camera) + ' draws · ' + nf(c.tris_total_camera) + ' tris · ' + c.lights + ' lights · ' + c.layers + ' layers · ' + nf(c.particles) + ' particles · ' + c.texture_mb + ' MB textures · ' + c.characters + ' characters × ' + c.bones_per_character + ' bones') + '</tr>';
+  h += '<tr>' + td('Battery') + td(R.battery.start && R.battery.start.level != null ? Math.round(R.battery.start.level*100) + '% → ' + Math.round((R.battery.end.level || 0)*100) + '%' : R.battery.api) + (R.battery.warning ? ' <span class="flag">' + R.battery.warning + '</span>' : '') + '</tr>';
+  h += '<tr>' + td('Result file') + td(R.file + ' (saved once to Downloads)') + '</tr><tr>' + td('Total time') + td(fmt(R.total_duration_s) + ' (' + R.end_reason + ')') + '</tr><tr>' + td('Art') + td('STAND-IN for every category') + '</tr></table>';
+  return h; }
+function benchTextLines(){ const R = B.resultObj, L = []; if (!R) return L;
+  L.push('BENCH' + (R.test_mode ? ' (SIMULATED)' : '') + ': ceiling ' + R.full_scene.ceiling + 'x' + (R.full_scene.flag ? ' [' + R.full_scene.flag + ']' : '') + ', hold ' + fmt(R.hold.held_s || 0) + ', end ' + R.end_reason + ', file ' + R.file);
+  R.sweeps.forEach(s => L.push('  sweep ' + s.axis + ': ' + (s.result ? s.result.note : 'not finished')));
+  L.push('  game logic: ' + (R.game_logic.started ? R.game_logic.overall.ticksPerSecond_mean + ' ticks/s mean, worst tick ' + R.game_logic.overall.worstTickMs_max + ' ms' : 'not running')); return L; }
+(async function benchChargeWarn(){ if (!BENCH_ON || fakeBatt || !('getBattery' in navigator)) return;
+  try { const b = await navigator.getBattery(), upd = () => { $('benchWarn').textContent = b.charging ? 'Plugged in: unplug for a clean battery reading. The run still works.' : ''; }; upd(); b.addEventListener('chargingchange', upd); } catch (e) {} })();
+
+// ---------- export + autosave ----------
+function loadLine(){ const LI = S.info.load; if (!LI) return 'not applied';
+  return LI.multiplier + 'x (' + LI.source + ') -> targets ' + nf(LI.targets.draws) + ' draws, ' + nf(LI.targets.tris) + ' tris, ' + LI.targets.lights + ' lights' + (LI.lights_capped ? ' (capped from ' + LI.lights_requested + ')' : '') + ', ' + nf(LI.targets.particles) + ' particles; shadow maps by tier; extra pixel cost ' + LI.pixel_cost + 'x' + (LI.test_q_override ? '; TEST ?q override ' + LI.test_q_override : ''); }
+function json(partial){
+  return JSON.stringify({ tool:'SlimeTrail game-scene stress test', build:BUILD, partial:!!partial, tester:S.tester, info:S.info, planned_s:S.durS, actual_s:r1(S.actualS != null ? S.actualS : (S.running ? elapsed() : 0)), end_reason:S.reason || (partial ? 'in progress or interrupted' : null),
+    battery_api:S.batt.api, onBudgetSample_calls:S.hookCalls || 0,
+    budget:{ quality_state_at_start:S.info.quality_at_start || qSnap(), quality_state_now:qSnap(), load:S.info.load || null, switching:SHADOW_SWITCHING,
+      shadow_tiers:SHADOW_TIERS, shadow_tier_switches:FX ? FX.switches : [], shadow_tier_stats:tierStats(),
+      definitions:'draws = every draw call in the camera pass (ground 1 + instanced 1 + individual + particles 1). tris_geometry = triangles submitted by non-particle camera-pass draws (ground 2 + instanced + individual). Particle quad triangles (2 per particle) and shadow-pass draws/triangles are counted separately. Shadow casters = the instanced spheres only. All counts are measured by wrapping the GL draw calls each frame.',
+      plan:G && G.plan ? { instanced_spheres:G.plan.K, individual_draws:G.plan.I, individual_by_type:{ sphere768:G.plan.counts[0], torus768:G.plan.counts[1], cube12:G.plan.counts[2], cone32:G.plan.counts[3], quad2:G.plan.counts[4] } } : null,
+      shadow_texture_allocations:C.alloc.slice(0,8), check:{ frames_counted:C.totalFrames, frames_matching_all_budget_numbers:C.matchFrames, first_mismatch:C.firstMismatch } },
+    summary:S.summary, flags:S.flags, events:S.events, samples:S.samples, game:gameExport(), ...(AUTO ? { auto:autoExport() } : {}), ...(B && B.resultObj ? { bench:B.resultObj } : {}) }, null, 2);
+}
+window.__stress.fx = () => FX; window.__stress.json = json; window.__stress.Q = QUALITY; window.__stress.C = C; window.__stress.hook = () => onBudgetSample; window.__stress.auto = () => AUTO; window.__stress.bench = () => B; window.__stress.game = () => G.game; window.__stress.planScene = planScene; window.__stress.loadTargets = loadTargets; window.__stress.gameTargets = gameTargets; window.__stress.gameExport = () => gameExport();
+const AUTOSAVE_KEY = 'slimetrail.gamescene.autosave';
+function autosave(final){ try { localStorage.setItem(AUTOSAVE_KEY, JSON.stringify({ final:!!final, savedAt:new Date().toISOString(), json:json(!final) })); } catch (e) {} }
+function dl(name, text, type){ const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name;
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000); }
+const stamp = () => new Date().toISOString().replace(/[:.]/g,'-').slice(0,19);
+$('jsonBtn').addEventListener('click', () => dl('game-scene-log-' + stamp() + '.json', json(false), 'application/json'));
+async function copyText(t, msg){ try { await navigator.clipboard.writeText(t); $('copyMsg').textContent = ' ' + msg; }
+  catch (e) { const ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta); ta.select(); const ok = document.execCommand && document.execCommand('copy'); ta.remove(); $('copyMsg').textContent = ok ? ' ' + msg : ' Copy failed: use Download JSON'; } }
+$('copyJsonBtn').addEventListener('click', () => copyText(json(false), 'JSON copied'));
+$('copyBtn').addEventListener('click', () => copyText($('sumText').value, 'Summary copied'));
+(function recoverCheck(){ try { const sv = JSON.parse(localStorage.getItem(AUTOSAVE_KEY) || 'null');
+  if (sv && sv.json && !sv.final) { $('recover').style.display = 'block'; $('recoverTxt').textContent = 'A run saved at ' + new Date(sv.savedAt).toLocaleString() + ' did NOT finish (tab closed or crashed). Its partial results were autosaved on this phone.';
+    $('recoverBtn').addEventListener('click', () => dl('game-scene-log-partial-' + stamp() + '.json', sv.json, 'application/json')); } } catch (e) {} })();
+// record the quality state the run starts with
+
+if (qs.get('autostart') === '1') { ans.loc = ans.loc || 'other'; ans.apps = ans.apps || 'none'; ans.chg = ans.chg || 'no'; start(); }
+})();
+</script>
+</body>
+</html>
