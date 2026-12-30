@@ -100,7 +100,7 @@
 
   <div class="group" id="envInfo" style="font-size:.88rem;color:var(--dim)">Checking device features&hellip;</div>
   <button class="mid" id="updateBtn" title="Reloads this page from the network to pick up the newest version">Update: reload latest version</button>
-  <span style="color:var(--dim);font-size:.8rem" id="buildLbl">s26-benchmark 2026-12-29 v1.1.0</span>
+  <span style="color:var(--dim);font-size:.8rem" id="buildLbl">s26-benchmark 2026-12-29 v1.1.1</span>
 </section>
 
 <section id="run" class="screen">
@@ -117,6 +117,7 @@
     <div id="telBar"></div>
     <div id="info"></div>
     <div id="counts"></div>
+    <div id="runErr" style="display:none;background:#4a1020;border:1px solid #c2304f;border-radius:8px;padding:6px;margin-top:6px;font-size:.8rem;white-space:pre-wrap"></div>
   </div>
   
   <button id="stopBtn">Stop early</button>
@@ -147,7 +148,7 @@
 'use strict';
 
 const HLP = window.S26BenchHelpers;
-const BUILD = 's26-benchmark 2026-12-29 v1.1.0';
+const BUILD = 's26-benchmark 2026-12-29 v1.1.1';
 const qs = new URLSearchParams(location.search);
 
 const TEST_MODE = qs.get('autotest') === '1';
@@ -1946,6 +1947,8 @@ function benchMaybeGrade(e, len){
 
 function benchTick(){
   if (!S.running) return;
+  ctxWatch();
+  if (!S.running || CTX.lost) return;
   const e = benchE();
   updateFakeBatt();
   if (wallE() >= BP.capS) { finish('hard_cap'); return; }
@@ -2021,7 +2024,7 @@ function frame(now){
     if (dFrame !== null && !B.test) benchPush(dFrame);
   } else {
     C.begin();
-    try { if (B.vq) vqDraw(now); else drawScene(now); } catch (err) { logEvent('error', 'Draw failed: ' + err.message); showErr('Draw failed: ' + err.message); finish('error'); return; }
+    try { if (B.vq) vqDraw(now); else drawScene(now); } catch (err) { vqDrawFailed(err); }
     C.end();
     if (dFrame !== null) {
       if (B.skip > 0) B.skip--;
@@ -2147,6 +2150,7 @@ function vqDetectCaps(){
 
 function vqShader(name, fs){
   if (VQ.prog[name]) return VQ.prog[name];
+  if (VQ.breakShader && VQ.breakShader === name) fs = fs + '\nthis is not valid glsl;\n';
   const vs = `#version 300 es
 precision highp float;
 out vec2 vUV;
@@ -2429,7 +2433,7 @@ function vqApply(settings, load){
 function vqQuad(p){ gl.useProgram(p); gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3); }
 
 function vqDraw(now){
-  if (TEST_MODE) {
+  if (TEST_MODE && !COMPILE_TEST) {
     // test mode: skip the heavy GPU passes; the scorer is fed simulated frame times
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H);
     gl.clearColor(0.1, 0.14, 0.2, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -2571,7 +2575,11 @@ function vqInit(){
 
 function vqFeatureLevels(f){
   const c = VQ.caps;
-  if (f.capKey) return f.levels.filter(v => c[f.capKey].includes(v));
+  let lv = f.capKey ? f.levels.filter(v => c[f.capKey].includes(v)) : f.levels.slice();
+  const pc = VQ.precompile && VQ.precompile.caps ? VQ.precompile.caps[f.key] : undefined;
+  if (pc != null) lv = lv.filter(v => v <= pc);
+  if (f.key === 'shadowSize' && pc != null) lv = f.levels.filter(v => v <= pc);
+  return lv;
   if (f.key === 'resScale') return f.levels;
   return f.levels;
 }
@@ -2593,10 +2601,14 @@ function vqBeginSweep(){
   if (f.key === 'aniso' && !VQ.caps.aniso_ext) Q.cur.unsupported = 'EXT_texture_filter_anisotropic not supported';
   if (f.key === 'hdr' && VQ.caps.hdr_target !== 'supported') Q.cur.unsupported = 'float/half-float colour render target not supported (EXT_color_buffer_float / EXT_color_buffer_half_float missing)';
   if (!levels.length) Q.cur.unsupported = 'no supported level';
+  const pu = VQ.precompile && VQ.precompile.unsupported ? VQ.precompile.unsupported[f.key] : null;
+  if (pu) Q.cur.unsupported = 'not supported on this device: ' + pu;
   Q.phase = 'sweep';
   B.phase = 'vq';
   if (Q.cur.unsupported) {
-    Q.results.push({ feature: f.key, name: f.name, status: 'not supported', reason: Q.cur.unsupported, max_level: null, steps: [] });
+    const capv = pu && VQ.precompile.caps && VQ.precompile.caps[f.key] != null ? VQ.precompile.caps[f.key] : (pu ? 0 : null);
+      Q.results.push({ feature: f.key, name: f.name, status: 'not supported on this device', reason: Q.cur.unsupported, max_level: capv, capped_to_compiled_level: capv, steps: [] });
+      if (pu) logEvent('precompile', 'Feature ' + f.key + ' capped at highest compiled level ' + capv);
     logEvent('bench', 'Feature ' + f.key + ': not supported (' + Q.cur.unsupported + ')');
     Q.fi++;
     return vqBeginSweep();
@@ -2628,6 +2640,7 @@ function vqWindowScore(){
   const st = HLP.frameStats(w.d, 60);
   const sc = HLP.scoreWindow(w.fr || [], { settle: true, settleMs: HLP.SCORING.settleMs * TS, hz: 60 });
   B.win = { t0: null, d: [], fr: [] };
+  if (st) S.timelinePlot.push({ t: r1(benchE()), avg: st.avg_fps, low: st.low_1pct_fps, batt: null });
   return { st, sc, verdict: st ? sc.verdict : 'inconclusive' };
 }
 
@@ -2909,7 +2922,11 @@ function vqFinishContent(ok){
 }
 
 function vqTick(){
+  try { vqTickInner(); } catch (err) { vqStepFailed('vq ' + (B.vq ? B.vq.phase : '?'), err); }
+}
+function vqTickInner(){
   const Q = B.vq;
+  if (CTX.lost) return;
   const e = benchE();
   const w = B.win;
   if (B.intr.active && !B.intr.limitScored) return;
@@ -2945,6 +2962,323 @@ function vqSimModel(){
   return { avg, low: avg * 0.9, hz: 60 };
 }
 
+
+// =====================================================================================
+// v1.1.1 HARDENING: precompile, exception guard, context loss/restore, whole-number counts
+// =====================================================================================
+const COMPILE_TEST = qs.get('compiletest') === '1';
+const COUNT_FEATURES = ['lights', 'tris', 'particles'];
+const COUNT_KEYS = ['lights', 'particles', 'characters', 'draws', 'triangles', 'logic_bodies', 'tris', 'chars'];
+function flr(x){ return typeof x === 'number' && isFinite(x) ? Math.floor(x) : x; }
+function floorCounts(o){
+  if (!o || typeof o !== 'object') return o;
+  const r = Object.assign({}, o);
+  for (const k of COUNT_KEYS) if (typeof o[k] === 'number') { r[k] = Math.floor(o[k]); r[k + '_raw'] = o[k]; }
+  return r;
+}
+function trimLog(s){ s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > 300 ? s.slice(0, 300) + '…' : s; }
+function runErr(m){
+  const e = $('runErr'); if (!e) return;
+  e.style.display = 'block';
+  e.textContent = (e.textContent ? e.textContent + '\n' : '') + m;
+}
+function vqTryProgram(name, fs){
+  try {
+    if (VQ.breakShader && VQ.breakShader === name) fs = fs + '\nthis is not valid glsl;\n';
+    const vs = '#version 300 es\nprecision highp float;\nout vec2 vUV;\nvoid main(){ vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); vUV = p; gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }';
+    const p = gl.createProgram();
+    const a = gl.createShader(gl.VERTEX_SHADER); gl.shaderSource(a, vs); gl.compileShader(a);
+    if (!gl.getShaderParameter(a, gl.COMPILE_STATUS)) return { ok: false, error: 'vertex: ' + trimLog(gl.getShaderInfoLog(a)) };
+    const b = gl.createShader(gl.FRAGMENT_SHADER); gl.shaderSource(b, '#version 300 es\nprecision highp float;\nin vec2 vUV;\nout vec4 fragColor;\n' + fs); gl.compileShader(b);
+    if (!gl.getShaderParameter(b, gl.COMPILE_STATUS)) return { ok: false, error: 'fragment: ' + trimLog(gl.getShaderInfoLog(b)) };
+    gl.attachShader(p, a); gl.attachShader(p, b); gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) return { ok: false, error: 'link: ' + trimLog(gl.getProgramInfoLog(p)) };
+    p.loc = {};
+    VQ.prog[name] = p;
+    return { ok: true, error: null };
+  } catch (err) { return { ok: false, error: trimLog(err && err.message || err) }; }
+}
+function tryGetProg(o){ try { getProg(o); return { ok: true, error: null }; } catch (err) { return { ok: false, error: trimLog(err && err.message || err) }; } }
+
+function vqPrecompile(){
+  const P = { started_at_s: r1(benchE()), variants: [], caps: {}, unsupported: {}, notes: [] };
+  VQ.precompile = P;
+  const rec = (variant, feature, level, r) => {
+    P.variants.push({ variant, feature, level, status: r.ok ? 'ok' : 'failed', error: r.ok ? null : r.error });
+    if (!r.ok) logEvent('precompile', 'Precompile ' + variant + ' FAILED: ' + r.error);
+    return r.ok;
+  };
+  const caps = VQ.caps;
+  try {
+    const lightLevels = [512, 256, 128, 64, 32, 16, 8, 4, 2, 1];
+    let lightCap = null, lastErr = null;
+    for (const L of lightLevels) {
+      const rs = [
+        tryGetProg({ kind: 'scene', ground: 1, maxL: L }),
+        tryGetProg({ kind: 'scene', inst: 1, maxL: L }),
+        tryGetProg({ kind: 'scene', maxL: L }),
+        tryGetProg({ kind: 'tex', maxL: L }),
+        tryGetProg({ kind: 'skin', maxL: L })
+      ];
+      const bad = rs.find(x => !x.ok);
+      rec('scene programs, MAXL=' + L, 'lights', L, bad ? { ok: false, error: bad.error } : { ok: true });
+      if (!bad) { lightCap = L; break; }
+      lastErr = bad.error;
+    }
+    for (const o of [{ kind: 'depth' }, { kind: 'blob' }, { kind: 'particles' }, { kind: 'skindepth' }, { kind: 'skinblob' }, { kind: 'layer', lt: 0 }, { kind: 'layer', lt: 1 }, { kind: 'layer', lt: 2 }, { kind: 'layer', lt: 3 }]) {
+      rec('scene program ' + o.kind + (o.lt != null ? ' lt' + o.lt : ''), null, null, tryGetProg(o));
+    }
+    if (lightCap == null) { P.unsupported.lights = 'scene shaders failed to compile at every light count: ' + lastErr; P.caps.lights = 1; }
+    else if (lightCap < 512) { P.caps.lights = lightCap; P.notes.push('lights capped at ' + lightCap + ' (higher light-count shader variants failed)'); }
+
+    const progOf = { pbr: VQ_FS_PBR, bright: VQ_FS_BRIGHT, blur: VQ_FS_BLUR, ssao: VQ_FS_SSAO, comp: VQ_FS_COMP };
+    const progOk = {};
+    for (const n in progOf) progOk[n] = rec('VQ program ' + n + ' (max level)', n === 'bright' || n === 'blur' ? 'bloom' : n === 'comp' ? 'composite' : n, 'max', vqTryProgram(n, progOf[n]));
+    if (!progOk.pbr) P.unsupported.pbr = 'PBR shader failed to compile';
+    if (!progOk.bright || !progOk.blur) P.unsupported.bloom = 'bloom shader failed to compile';
+    if (!progOk.ssao) P.unsupported.ssao = 'SSAO shader failed to compile';
+    if (!progOk.comp) { P.notes.push('composite shader failed: post effects cannot be applied'); ['dof', 'ssr', 'fog', 'hdr'].forEach(k => P.unsupported[k] = 'composite shader failed to compile'); }
+    for (const k of ['dof', 'ssr', 'fog']) if (progOk.comp && !P.unsupported[k]) rec('composite with ' + k + ' at max level 3', k, 3, { ok: true });
+    if (progOk.comp && caps.hdr_target === 'supported') rec('composite with hdr at max level 2', 'hdr', 2, { ok: true });
+
+    let msaaCap = 0;
+    for (const n of [8, 4, 2]) {
+      if (n > caps.max_samples) { rec('MSAA ' + n + 'x framebuffer', 'msaa', n, { ok: false, error: 'MSAA ' + n + ' above MAX_SAMPLES ' + caps.max_samples }); continue; }
+      let ok = false, err = null;
+      try {
+        while (gl.getError()) {}
+        const fb = gl.createFramebuffer(), rb = gl.createRenderbuffer(), rd = gl.createRenderbuffer();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+        gl.bindRenderbuffer(gl.RENDERBUFFER, rb); gl.renderbufferStorageMultisample(gl.RENDERBUFFER, n, caps.hdr_target === 'supported' ? gl.RGBA16F : gl.RGBA8, 64, 64);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, rb);
+        gl.bindRenderbuffer(gl.RENDERBUFFER, rd); gl.renderbufferStorageMultisample(gl.RENDERBUFFER, n, gl.DEPTH_COMPONENT24, 64, 64);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, rd);
+        const st = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+        ok = st === gl.FRAMEBUFFER_COMPLETE; if (!ok) err = 'multisample framebuffer incomplete 0x' + st.toString(16);
+        const ge = gl.getError(); if (ge) { ok = false; err = (err ? err + '; ' : '') + 'GL error 0x' + ge.toString(16); }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.deleteFramebuffer(fb); gl.deleteRenderbuffer(rb); gl.deleteRenderbuffer(rd);
+      } catch (e) { err = trimLog(e.message || e); }
+      rec('MSAA ' + n + 'x framebuffer', 'msaa', n, { ok, error: err });
+      if (ok && n > msaaCap) msaaCap = n;
+    }
+    P.caps.msaa = msaaCap;
+    caps.msaa_levels = caps.msaa_levels.filter(n => n <= msaaCap);
+
+    let texCap = null;
+    for (const sz of [8192, 4096, 2048, 1024, 512]) {
+      if (sz > caps.max_texture_size) { rec('texture ' + sz, 'texSize', sz, { ok: false, error: 'above MAX_TEXTURE_SIZE ' + caps.max_texture_size }); continue; }
+      let ok = false, err = null;
+      try {
+        while (gl.getError()) {}
+        const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+        gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, sz, sz);
+        const ge = gl.getError(); ok = !ge; if (ge) err = 'GL error 0x' + ge.toString(16) + ' allocating ' + sz;
+        gl.deleteTexture(t);
+      } catch (e) { err = trimLog(e.message || e); }
+      rec('texture ' + sz, 'texSize', sz, { ok, error: err });
+      if (ok) { texCap = sz; break; }
+    }
+    if (texCap != null) { P.caps.texSize = texCap; caps.tex_levels = caps.tex_levels.filter(n => n <= texCap); }
+    else P.unsupported.texSize = 'no texture size could be allocated';
+
+    let shCap = null;
+    for (const sz of [4096, 2048, 1024]) {
+      if (sz > caps.max_texture_size) { rec('shadow map ' + sz, 'shadowSize', sz, { ok: false, error: 'above MAX_TEXTURE_SIZE' }); continue; }
+      let ok = false, err = null;
+      try {
+        while (gl.getError()) {}
+        const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, sz, sz, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+        const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, t, 0);
+        const st = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+        const ge = gl.getError();
+        ok = st === gl.FRAMEBUFFER_COMPLETE && !ge;
+        if (!ok) err = 'shadow framebuffer status 0x' + st.toString(16) + (ge ? ', GL error 0x' + ge.toString(16) : '');
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.deleteFramebuffer(fb); gl.deleteTexture(t);
+      } catch (e) { err = trimLog(e.message || e); }
+      rec('shadow map ' + sz, 'shadowSize', sz, { ok, error: err });
+      if (ok) { shCap = sz; break; }
+    }
+    if (shCap != null) P.caps.shadowSize = shCap; else P.unsupported.shadowSize = 'no shadow map size could be allocated';
+
+    if (!caps.aniso_ext) { P.unsupported.aniso = 'EXT_texture_filter_anisotropic not supported'; P.caps.aniso = 1; }
+    else rec('anisotropic filtering extension, max ' + caps.max_aniso, 'aniso', caps.max_aniso, { ok: true });
+    if (caps.hdr_target !== 'supported') P.unsupported.hdr = 'float/half-float colour render target not supported';
+
+    for (const k of ['pbr', 'bloom', 'ssao', 'dof', 'ssr', 'fog', 'hdr']) if (P.unsupported[k]) P.caps[k] = 0;
+  } catch (err) {
+    P.notes.push('precompile aborted by exception: ' + trimLog(err && err.message || err));
+    logEvent('precompile', 'Precompile exception (run continues): ' + trimLog(err && err.stack || err));
+  }
+  P.failed = P.variants.filter(v => v.status === 'failed').length;
+  P.ended_at_s = r1(benchE());
+  logEvent('precompile', 'Precompile done: ' + P.variants.length + ' variants, ' + P.failed + ' failed; caps ' + JSON.stringify(P.caps) + '; unsupported ' + JSON.stringify(P.unsupported));
+  return P;
+}
+
+const CTX = { lost: false, lostAt: 0, restoreTried: false, losses: 0, restores: 0, rebuilds: 0, gaveUp: false };
+function ctxLostHandler(e){
+  e.preventDefault();
+  S.ctxLost = true;
+  if (!S.running || !B) { logEvent('webgl', 'WebGL context lost (not running)'); return; }
+  if (CTX.lost) return;
+  CTX.lost = true; CTX.lostAt = performance.now(); CTX.restoreTried = false; CTX.losses++;
+  logEvent('context_lost', 'context_lost: WebGL context lost in ' + intrWhere() + '; window discarded, waiting for restore');
+  try { if (!B.intr.active) intrBegin('context_lost', null); } catch (_) {}
+}
+function ctxRebuild(){
+  G = {}; progCache = {}; LIGHT_GL = null;
+  initResources();
+  ensureLightTex();
+  camProj = perspective(FOVY, W / H, 0.2, 600);
+  VQ.prog = {}; VQ.fbo = null; VQ.tex = null; VQ.shadowSize = 0;
+  FX.tex = [null, null, null]; FX.fbo = [null, null, null]; FX.dummy = null;
+  vqDetectCaps();
+  if (VQ.precompile && VQ.precompile.caps && VQ.precompile.caps.msaa != null) VQ.caps.msaa_levels = VQ.caps.msaa_levels.filter(n => n <= VQ.precompile.caps.msaa);
+  if (B && B.vq) {
+    const Q = B.vq;
+    if (Q.phase === 'content' && Q.content) vqApplyContent(Q.content.m);
+    else if (Q.phase === 'combined' && Q.combined) vqApply(vqCombinedSettings(Q.combined.q), REF_LOAD);
+    else if (Q.cur) vqApplyStep();
+    else vqApply(VQ_BASE, REF_LOAD);
+  }
+  while (gl.getError()) {}
+  CTX.rebuilds++;
+}
+function ctxRestoredHandler(){
+  S.ctxLost = false;
+  if (!CTX.lost) { logEvent('webgl', 'WebGL context restored (was not marked lost)'); return; }
+  const dt = Math.round(performance.now() - CTX.lostAt);
+  try { ctxRebuild(); logEvent('context_restored', 'context_restored: after ' + dt + ' ms; GL resources rebuilt (programs, buffers, textures, FBOs); interrupted window repeated'); }
+  catch (err) { logEvent('context_restored', 'context_restored: after ' + dt + ' ms; rebuild FAILED: ' + trimLog(err && err.message || err)); runErr('Context restored but rebuild failed: ' + trimLog(err && err.message || err)); }
+  CTX.lost = false; CTX.restores++;
+  try { if (B && B.intr.active) { B.intr.durMs = dt; intrEnd(); } } catch (_) {}
+  S.lastFrame = 0;
+  if (B && B.test) B.test.last = performance.now();
+}
+function ctxWatch(){
+  if (!CTX.lost || !S.running) return;
+  const dt = performance.now() - CTX.lostAt;
+  if (dt > 5000 && !CTX.restoreTried) {
+    CTX.restoreTried = true;
+    let ok = false;
+    try { const ext = gl.getExtension('WEBGL_lose_context'); if (ext) { ext.restoreContext(); ok = true; } } catch (_) {}
+    logEvent('context_lost', 'context not restored after ' + Math.round(dt) + ' ms; requested WEBGL_lose_context.restoreContext()' + (ok ? '' : ' (extension unavailable)'));
+  }
+  if (dt > 10000 && !CTX.gaveUp) {
+    CTX.gaveUp = true;
+    logEvent('context_lost', 'context still lost after ' + Math.round(dt) + ' ms; finishing with the results so far');
+    runErr('WebGL context was lost and not restored; showing the results collected so far.');
+    S.ctxLost = false;
+    finish('context_lost_not_restored');
+  }
+}
+
+function vqCompileTestRun(){
+  const out = { variants: [], precompile: VQ.precompile };
+  const caps = VQ.caps;
+  const maxOf = {
+    resScale: caps.max_res_scale, msaa: caps.msaa_levels.length ? caps.msaa_levels[caps.msaa_levels.length - 1] : 0,
+    texSize: caps.tex_levels.length ? caps.tex_levels[caps.tex_levels.length - 1] : 512,
+    aniso: caps.aniso_levels.length ? caps.aniso_levels[caps.aniso_levels.length - 1] : 1,
+    shadowSize: 4096, pcfTaps: 25, pbr: 3, bloom: 3, ssao: 3, dof: 3, ssr: 3, fog: 3, hdr: 2, lights: 512
+  };
+  const list = [];
+  for (const k in maxOf) list.push({ name: k + ' at max (' + maxOf[k] + ') alone', set: { [k]: maxOf[k] }, load: {} });
+  list.push({ name: 'tris at max (24000000) alone', set: {}, load: { tris: 24000000 } });
+  list.push({ name: 'particles at max (1500000) alone', set: {}, load: { particles: 1500000 } });
+  list.push({ name: 'ALL features combined at max', set: Object.assign({}, maxOf), load: { tris: 24000000, particles: 1500000, draws: 4000, chars: 24 } });
+  list.push({ name: 'ALL shader features at max + reduced geometry (tris 100000, particles 10000)', set: Object.assign({}, maxOf), load: { tris: 100000, particles: 10000 } });
+  for (const v of list) {
+    const row = { variant: v.name, compile_link: 'ok', frame_rendered: false, gl_error: null, pixel: null, result: 'failed', error: null };
+    try {
+      while (gl.getError()) {}
+      const s = Object.assign({}, VQ_BASE, v.set);
+      vqApply(s, Object.assign({}, REF_LOAD, v.load));
+      const need = ['comp'];
+      if (s.pbr > 0) need.push('pbr');
+      if (s.bloom > 0) need.push('bright', 'blur');
+      if (s.ssao > 0) need.push('ssao');
+      const missing = need.filter(n => !VQ.prog[n]);
+      for (let i = 0; i < 3; i++) { vqDraw(performance.now() + i * 16); gl.finish(); }
+      gl.finish();
+      const px = new Uint8Array(4 * W * H);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      let nonBlack = 0, sum = 0;
+      for (let i = 0; i < px.length; i += 4) { const l = px[i] + px[i+1] + px[i+2]; sum += l; if (l > 12) nonBlack++; }
+      const n = px.length / 4;
+      row.pixel = { non_black_pct: rn(100 * nonBlack / n, 10), mean_rgb_sum: rn(sum / n, 10) };
+      const ge = gl.getError();
+      row.gl_error = ge ? '0x' + ge.toString(16) : 'none';
+      row.compile_link = missing.length ? 'failed (missing program: ' + missing.join(',') + ')' : 'ok';
+      row.frame_rendered = nonBlack / n > 0.02;
+      const errs = [];
+      if (missing.length) errs.push('program missing: ' + missing.join(','));
+      if (ge) errs.push('gl error 0x' + ge.toString(16));
+      if (!row.frame_rendered) errs.push('readPixels mostly black');
+      if (VQ.fbo && !VQ.fbo.resComplete) errs.push('scene framebuffer incomplete');
+      if (s.msaa > 0 && VQ.fbo && !VQ.fbo.msaaOk) errs.push('MSAA framebuffer incomplete');
+      row.result = errs.length ? 'failed' : 'OK';
+      row.error = errs.length ? errs.join('; ') : null;
+    } catch (err) {
+      row.error = trimLog(err && err.message || err);
+      if (/compile|link|shader/i.test(row.error)) row.compile_link = 'failed';
+    }
+    out.variants.push(row);
+  }
+  out.all_ok = out.variants.every(r => r.result === 'OK');
+  window.__s26CompileTest = out;
+  return out;
+}
+
+function vqDrawFailed(err){
+  const m = trimLog(err && err.message || err);
+  B.drawFails = (B.drawFails || 0) + 1;
+  if (B.drawFails <= 20) { logEvent('error', 'Draw failed (run continues): ' + m); runErr('Draw failed, continuing: ' + m); }
+  // settings are left untouched so the locked preset stays byte-identical; the frame is skipped and the run continues
+}
+function vqStepFailed(where, err){
+  const m = trimLog(err && err.message || err);
+  logEvent('error', 'Step failed in ' + where + ' (run continues): ' + m);
+  runErr('Step failed in ' + where + ', continuing: ' + m);
+  try {
+    const Q = B.vq;
+    if (!Q) return finish('error_no_state');
+    if (Q.phase === 'sweep' && Q.cur) {
+      const c = Q.cur;
+      Q.results.push({ feature: c.f.key, name: c.f.name, status: 'not measured', reason: 'step exception: ' + m, max_level: c.best, steps: c.steps });
+      Q.fi++;
+      return vqBeginSweep();
+    }
+    if (Q.phase === 'combined') {
+      if (Q.combined && Q.combined.lo != null) return vqLockPreset(Q.combined.lo);
+      Q.preset = Object.assign({}, VQ.vqBaseSnapshot); Q.presetQ = 0; Q.presetJson = vqPresetJson(Q.preset); Q.presetHash = vqHash(Q.presetJson);
+      Q.combined = Q.combined || { steps: [], confirm: null };
+      return vqBeginContent();
+    }
+    if (Q.phase === 'content') return vqFinishContent(false);
+  } catch (e2) {
+    logEvent('error', 'Recovery failed: ' + trimLog(e2 && e2.message || e2));
+    try { finish('error_recovered'); } catch (_) {}
+  }
+}
+
+function floorFeatureResult(r){
+  const o = Object.assign({}, r);
+  if (COUNT_FEATURES.includes(r.feature) && typeof r.max_level === 'number') { o.max_level = Math.floor(r.max_level); o.max_level_raw = r.max_level; }
+  return o;
+}
+function floorFeatureCounts(features){
+  const o = {};
+  for (const k in features) {
+    const f = Object.assign({}, features[k]);
+    if (COUNT_FEATURES.includes(k) && typeof f.max_level === 'number') { f.max_level = Math.floor(f.max_level); f.max_level_raw = features[k].max_level; }
+    o[k] = f;
+  }
+  return o;
+}
+
 async function start(){
   if (S.running) return;
   showScreen('run');
@@ -2952,7 +3286,7 @@ async function start(){
   S.tapT = performance.now(); S.t0 = S.tapT;
 
   cssW = window.innerWidth; cssH = window.innerHeight;
-  if (TEST_MODE && !forceBuf) {
+  if ((TEST_MODE || COMPILE_TEST) && !forceBuf) {
     W = 160; H = 90; // test mode only: tiny backbuffer so SwiftShader stays fast; scoring uses simulated frame times
   } else if (forceBuf && /^\d+x\d+$/.test(forceBuf)) {
     const [bw, bh] = forceBuf.split('x').map(Number); W = bw; H = bh;
@@ -2967,8 +3301,7 @@ async function start(){
   gl = cv.getContext('webgl2', { antialias: false, powerPreference: 'high-performance', desynchronized: true });
   if (!gl) { showErr('WebGL2 is required and not available in this browser.'); showScreen('start'); return; }
   instrument(gl);
-  cv.addEventListener('webglcontextlost', e => { e.preventDefault(); S.ctxLost = true; logEvent('webgl', 'WebGL context lost'); });
-  cv.addEventListener('webglcontextrestored', () => { S.ctxLost = false; logEvent('webgl', 'WebGL context restored'); });
+  if (!cv.__ctxHooked) { cv.__ctxHooked = true; cv.addEventListener('webglcontextlost', ctxLostHandler); cv.addEventListener('webglcontextrestored', ctxRestoredHandler); }
 
   G = {}; progCache = {}; LIGHT_GL = null;
   initResources();
@@ -3005,11 +3338,20 @@ async function start(){
 
   S.running = true; S.lastFrame = 0;
   vqDetectCaps();
+  VQ.breakShader = (TEST_MODE || COMPILE_TEST) ? qs.get('breakshader') : null;
+ 
+  vqPrecompile();
+ 
   VQ.vqBaseSnapshot = Object.assign({}, VQ_BASE);
   VQ.vqBaseSnapshot.aniso = Math.min(VQ_BASE.aniso, VQ.caps.max_aniso);
   B.vq = vqInit();
   B.phase = 'vq';
-  vqBeginSweep();
+  if (COMPILE_TEST) {
+    try { vqApply(VQ_BASE, REF_LOAD); vqCompileTestRun(); } catch (err) { window.__s26CompileTest = { error: String(err && err.message || err) }; }
+    S.running = false;
+    return;
+  }
+  try { vqBeginSweep(); } catch (err) { vqStepFailed('start sweep', err); }
   S.raf = requestAnimationFrame(frame);
   S.tick = setInterval(benchTick, TEST_MODE ? 50 : 200);
   updateOverlay(0);
@@ -3262,6 +3604,7 @@ function finish(reason){
   if (S.wakeLock) { try { S.wakeLock.release(); } catch (_) {} S.wakeLock = null; }
   if (B && B.vq) vqRenderSummary(); else renderSummary();
   showScreen('summary');
+  if (B && B.vq) { try { drawSummaryChart(); } catch (_) {} }
   if (B && !B.downloaded && !TEST_MODE) {
     B.downloaded++;
     dl(B.fileName, JSON.stringify(B.resultObj, null, 2), 'application/json');
@@ -3317,13 +3660,13 @@ function vqBuildResult(reason){
     end_reason: reason,
     device: S.info,
     webgl_caps: VQ.caps,
-    reference_scene_load: { settings: REF_LOAD, measured_counts: refCounts, note: 'Fixed reference scene load used for every per-feature sweep and the combined preset.' },
-    feature_max: features,
-    feature_results: Q.results,
+    reference_scene_load: { settings: REF_LOAD, measured_counts: floorCounts(refCounts), note: 'Fixed reference scene load used for every per-feature sweep and the combined preset.' },
+    feature_max: floorFeatureCounts(features),
+    feature_results: Q.results.map(floorFeatureResult),
     max_graphics_preset: preset ? {
       title: 'S26 MAX GRAPHICS PRESET',
       combined_knob_q: rn(Q.presetQ, 10000),
-      settings: preset,
+      settings: floorCounts(preset),
       serialized: Q.presetJson,
       hash: Q.presetHash,
       confirm_s: Q.combined.confirm_s,
@@ -3336,7 +3679,7 @@ function vqBuildResult(reason){
       status: fc ? 'measured' : 'not measured',
       content_multiplier: K.best != null ? rn(K.best, 10000) : null,
       confirmed_3_windows: K.confirmed == null ? false : K.confirmed,
-      max_counts: fc,
+      max_counts: floorCounts(fc),
       axis_shares: shares || 'not measured',
       steps: K.steps,
       preset_lock: { locked_hash: Q.presetHash, checks: lock.length, matches, all_match: lock.length > 0 && matches === lock.length }
@@ -3356,6 +3699,9 @@ function vqBuildResult(reason){
     memory: B.mem.summary ? B.mem.summary() : 'not measured',
     touch_to_frame_latency: B.touch.summary(),
     vq_errors: VQ.errors,
+    precompile: VQ.precompile ? { variants: VQ.precompile.variants, failed: VQ.precompile.failed, caps: VQ.precompile.caps, unsupported: VQ.precompile.unsupported, notes: VQ.precompile.notes } : 'not run',
+    context_loss: { losses: CTX.losses, restores: CTX.restores, rebuilds: CTX.rebuilds, gave_up: CTX.gaveUp },
+    draw_failures: B.drawFails || 0,
     events: S.events
   };
 }
@@ -3369,12 +3715,12 @@ function vqRenderSummary(){
   if (R.test_mode) h += '<p class="flag">TEST MODE: ' + R.test_mode + '</p>';
   h += '<p class="note" id="displayNote">' + R.display_refresh_note + '.</p>';
   const ref = R.reference_scene_load.measured_counts;
-  const refTxt = ref ? 'characters ' + ref.characters + ', draws ' + nf(ref.draws) + ', triangles ' + nf(ref.triangles) + ', particles ' + nf(ref.particles) + ', lights ' + ref.lights + ', logic bodies ' + (ref.logic_bodies == null ? 'not measured' : ref.logic_bodies) : 'not measured';
+  const refTxt = ref ? 'characters ' + flr(ref.characters) + ', draws ' + nf(flr(ref.draws)) + ', triangles ' + nf(flr(ref.triangles)) + ', particles ' + nf(flr(ref.particles)) + ', lights ' + nf(flr(ref.lights)) + ', logic bodies ' + (ref.logic_bodies == null ? 'not measured' : nf(flr(ref.logic_bodies))) : 'not measured';
   h += '<h2>S26 MAX GRAPHICS PRESET</h2><div class="budget-card heavy" id="presetCard">';
   if (P.settings) {
     h += '<table class="sum">' + '<tr>' + td('Combined quality knob') + td('<b>' + P.combined_knob_q + '</b> (1.0 = every feature at its per-feature max)') + '</tr>';
     const labels = { resScale: 'Resolution scale (1 = native)', msaa: 'MSAA samples', texSize: 'Texture size', aniso: 'Anisotropy', shadowSize: 'Shadow map size', pcfTaps: 'PCF taps', pbr: 'PBR complexity', bloom: 'Bloom', ssao: 'SSAO', dof: 'Depth of field', ssr: 'Screen-space reflections', fog: 'Volumetric fog / god rays', hdr: 'HDR tonemap + colour grade', lights: 'Real-time lights' };
-    for (const k in labels) h += '<tr>' + td(labels[k]) + td('<b>' + P.settings[k] + '</b>') + '</tr>';
+    for (const k in labels) h += '<tr>' + td(labels[k]) + td('<b>' + (k === 'lights' ? nf(flr(P.settings[k])) : P.settings[k]) + '</b>') + '</tr>';
     h += '</table>';
   } else h += '<p class="note">' + P.status + ': ' + P.reason + '</p>';
   h += '<p class="note" style="font-size:.82rem">Reference scene load: ' + refTxt + '</p>';
@@ -3385,11 +3731,11 @@ function vqRenderSummary(){
     const m = Cm.max_counts;
     h += '<table class="sum">' +
       '<tr>' + td('Content multiplier') + td('<b>' + Cm.content_multiplier + 'x</b>' + (Cm.confirmed_3_windows ? ' (confirmed)' : ' (not confirmed)')) + '</tr>' +
-      '<tr>' + td('Characters') + td('<b>' + nf(m.characters) + '</b>') + '</tr>' +
-      '<tr>' + td('Draw calls') + td('<b>' + nf(m.draws) + '</b>') + '</tr>' +
-      '<tr>' + td('Triangles') + td('<b>' + nf(m.triangles) + '</b>') + '</tr>' +
-      '<tr>' + td('Particles') + td('<b>' + nf(m.particles) + '</b>') + '</tr>' +
-      '<tr>' + td('Logic bodies') + td('<b>' + (m.logic_bodies == null ? 'not measured' : nf(m.logic_bodies)) + '</b>') + '</tr>' +
+      '<tr>' + td('Characters') + td('<b>' + nf(flr(m.characters)) + '</b>') + '</tr>' +
+      '<tr>' + td('Draw calls') + td('<b>' + nf(flr(m.draws)) + '</b>') + '</tr>' +
+      '<tr>' + td('Triangles') + td('<b>' + nf(flr(m.triangles)) + '</b>') + '</tr>' +
+      '<tr>' + td('Particles') + td('<b>' + nf(flr(m.particles)) + '</b>') + '</tr>' +
+      '<tr>' + td('Logic bodies') + td('<b>' + (m.logic_bodies == null ? 'not measured' : nf(flr(m.logic_bodies))) + '</b>') + '</tr>' +
       '<tr>' + td('Preset lock') + td(Cm.preset_lock.matches + '/' + Cm.preset_lock.checks + ' checks identical · hash ' + Cm.preset_lock.locked_hash) + '</tr>' +
       '</table>';
   } else h += '<p class="note">' + (Cm.status || 'not measured') + (Cm.reason ? ': ' + Cm.reason : '') + '</p>';
@@ -3397,7 +3743,7 @@ function vqRenderSummary(){
 
   h += '<h2>Per-feature max at 60 fps</h2><table class="sum">';
   R.feature_results.forEach(f => {
-    h += '<tr>' + td(f.name) + td(f.status === 'measured' ? '<b>' + f.max_level + '</b>' + (f.confirmed_3_windows ? '' : ' <span class="flag">not confirmed</span>') + (f.capped_at_top ? ' <span class="badge cap">top level</span>' : '') : '<span class="badge nm">' + f.status + '</span> ' + (f.reason || '')) + '</tr>';
+    h += '<tr>' + td(f.name) + td(f.status === 'measured' ? '<b>' + (COUNT_FEATURES.includes(f.feature) ? nf(flr(f.max_level)) : f.max_level) + '</b>' + (f.confirmed_3_windows ? '' : ' <span class="flag">not confirmed</span>') + (f.capped_at_top ? ' <span class="badge cap">top level</span>' : '') : '<span class="badge nm">' + f.status + '</span> ' + (f.reason || '')) + '</tr>';
   });
   h += '<tr>' + td('Total time / end reason') + td(fmt(R.total_duration_s) + ' (' + R.end_reason + ') · GPU: ' + R.device.gpu) + '</tr></table>';
   $('benchSum').innerHTML = h;
@@ -3541,7 +3887,7 @@ function drawSummaryChart(){
   g.save(); g.scale(dpr, dpr);
   g.fillStyle = '#0f1922'; g.fillRect(0, 0, cw, ch);
   const pts = S.timelinePlot;
-  if (pts.length < 2) { g.fillStyle = '#9fb2c3'; g.fillText('Not enough timeline points', 16, 30); g.restore(); return; }
+  if (pts.length < 2) { g.fillStyle = '#9fb2c3'; g.font = (cw < 520 ? 15 : 12) + 'px ui-monospace,monospace'; g.fillText('Not enough timeline points', 16, 30); g.restore(); return; }
   const pad = { l: 38, r: 36, t: 16, b: 24 };
   const pw = cw - pad.l - pad.r, ph = ch - pad.t - pad.b;
   const maxFps = Math.max(70, ...pts.map(p => p.avg || 0));
@@ -3551,7 +3897,10 @@ function drawSummaryChart(){
 
   // Grid line at 60 fps
   g.strokeStyle = 'rgba(255,255,255,.15)'; g.beginPath(); g.moveTo(pad.l, yFps(60)); g.lineTo(cw - pad.r, yFps(60)); g.stroke();
-  g.fillStyle = '#9fb2c3'; g.font = '11px ui-monospace,monospace'; g.fillText('60', 8, yFps(60) + 4);
+  g.fillStyle = '#9fb2c3'; const fs = cw < 520 ? 15 : 12;
+  g.font = fs + 'px ui-monospace,monospace'; g.fillText('60', 4, yFps(60) + 4);
+  g.fillText(fmt(tMin), pad.l, ch - 6); const tl = fmt(tMax); g.fillText(tl, cw - pad.r - g.measureText(tl).width, ch - 6);
+  g.fillText('avg FPS', pad.l + 4, pad.t + fs); g.fillText('1% low', pad.l + 4 + g.measureText('avg FPS   ').width, pad.t + fs);
 
   // Avg FPS (green)
   g.strokeStyle = '#4fc3a1'; g.lineWidth = 2; g.beginPath();
