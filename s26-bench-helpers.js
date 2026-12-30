@@ -477,6 +477,198 @@
     };
   }
 
+
+  // ---------------------------------------------------------------------------
+  // v1.1.0 step scoring: settle after load changes + sustained-failure rule.
+  // Shared by s26-benchmark.html (window.S26BenchHelpers) and the Node replay.
+  // ---------------------------------------------------------------------------
+  const SCORING = {
+    version: 'v1.1.0',
+    settleMs: 1500,          // discard ~1.5 s of frames after every load change
+    settleMaxMs: 3000,       // keep discarding past 1.5 s only while frame times are still unstable (cap 3 s)
+    stableTol: 0.20,         // a frame is "stable" if within +/-20% of the window median
+    stableRun: 8,            // consecutive stable frames needed to call it stabilized
+    p95FailMs: 17.5,         // sustained failure: settled p95 > 17.5 ms
+    lowFailFps: 58,          // sustained failure: settled 1% low < 58 fps in two consecutive windows
+    interruptMs: 500,        // any single frame > 500 ms = interruption
+    maxRepeats: 3            // repeats allowed per step / bucket / sub-window before the limit is recorded
+  };
+
+  function medianOf(arr) {
+    if (!arr.length) return null;
+    const s = arr.slice().sort(function (a, b) { return a - b; });
+    return s[Math.floor(s.length / 2)];
+  }
+
+  // frames: [{ d: deltaMs, t: ms since window start (end of frame) }]
+  function settleSplit(frames, settleMs) {
+    const target = settleMs != null ? settleMs : SCORING.settleMs;
+    const n = frames.length;
+    let i = 0;
+    while (i < n && frames[i].t < target) i++;
+    let extended = false;
+    const med = medianOf(frames.slice(i).map(function (f) { return f.d; }));
+    if (med != null) {
+      let run = 0, j = i, stableAt = -1;
+      for (j = i; j < n; j++) {
+        const ok = Math.abs(frames[j].d - med) <= SCORING.stableTol * med;
+        run = ok ? run + 1 : 0;
+        if (run >= SCORING.stableRun) { stableAt = j - SCORING.stableRun + 1; break; }
+      }
+      if (stableAt > i) {
+        // still unstable right after 1.5 s: extend until stable, capped at settleMaxMs
+        let k = stableAt;
+        while (k > i && frames[k - 1].t >= SCORING.settleMaxMs) k--;
+        if (k > i) { i = k; extended = true; }
+      } else if (stableAt < 0) {
+        let k = i;
+        while (k < n && frames[k].t < SCORING.settleMaxMs) k++;
+        if (k > i) { i = k; extended = true; }
+      }
+    }
+    return { discarded: i, extended: extended, kept: frames.slice(i) };
+  }
+
+  function statsOf(frames, hz) {
+    return frameStats(frames.map(function (f) { return f.d; }), hz || 60);
+  }
+
+  function compactStats(st) {
+    if (!st) return null;
+    return { frames: st.n, avg_fps: st.avg_fps, low_1pct_fps: st.low_1pct_fps, p50_ms: st.p50_ms, p95_ms: st.p95_ms, p99_ms: st.p99_ms, worst_ms: st.worst_ms };
+  }
+
+  // Score one step/window. opts: { settle: bool, settleMs, hz }
+  function scoreWindow(frames, opts) {
+    opts = opts || {};
+    const hz = opts.hz || 60;
+    const raw = statsOf(frames, hz);
+    let kept = frames, discarded = 0, extended = false;
+    if (opts.settle !== false) {
+      const sp = settleSplit(frames, opts.settleMs);
+      kept = sp.kept; discarded = sp.discarded; extended = sp.extended;
+    }
+    const settled = kept.length >= 3 ? statsOf(kept, hz) : null;
+    const half = Math.floor(kept.length / 2);
+    const w1 = half >= 3 ? statsOf(kept.slice(0, half), hz) : null;
+    const w2 = kept.length - half >= 3 ? statsOf(kept.slice(half), hz) : null;
+    const use = settled || raw;
+    const p95Fail = !!(use && use.p95_ms > SCORING.p95FailMs);
+    const lowSustained = !!(w1 && w2 && w1.low < SCORING.lowFailFps && w2.low < SCORING.lowFailFps);
+    const pass = !(p95Fail || lowSustained);
+    // one half failing alone (and p95 ok) = inconclusive: repeat the window in place
+    const aFail = !!(w1 && (w1.low < SCORING.lowFailFps || w1.p95_ms > SCORING.p95FailMs));
+    const bFail = !!(w2 && (w2.low < SCORING.lowFailFps || w2.p95_ms > SCORING.p95FailMs));
+    const inconclusive = pass && (aFail !== bFail);
+    const verdict = !pass ? 'fail' : (inconclusive ? 'inconclusive' : 'pass');
+    const reasons = [];
+    if (p95Fail) reasons.push('settled p95 ' + use.p95_ms + ' ms > ' + SCORING.p95FailMs + ' ms');
+    if (lowSustained) reasons.push('settled 1% low < ' + SCORING.lowFailFps + ' fps in two consecutive windows (' + w1.low_1pct_fps + ', ' + w2.low_1pct_fps + ')');
+    return {
+      pass: pass,
+      verdict: verdict,
+      fail_reasons: reasons,
+      raw: compactStats(raw),
+      settled: settled ? Object.assign(compactStats(settled), {
+        settle_applied: opts.settle !== false,
+        settle_discarded_frames: discarded,
+        settle_extended_past_1_5s: extended,
+        window_a_low_1pct_fps: w1 ? w1.low_1pct_fps : null,
+        window_b_low_1pct_fps: w2 ? w2.low_1pct_fps : null,
+        window_a_p95_ms: w1 ? w1.p95_ms : null,
+        window_b_p95_ms: w2 ? w2.p95_ms : null
+      }) : { settle_applied: opts.settle !== false, settle_discarded_frames: discarded, status: 'too few frames after settle' },
+      old_rule_pass: raw ? raw.low >= SCORING.lowFailFps : null
+    };
+  }
+
+  // Replay of a recorded v1.0.0 step that only stored aggregates (no per-frame data).
+  // p95 is insensitive to a few one-off hitches, and settled p95 can only be <= raw p95
+  // when the discarded frames are the slow ones, so raw p95 <= 17.5 means settled p95 <= 17.5.
+  // The two-consecutive-window 1% low test needs per-frame data; it is reported as not replayable.
+  function scoreRecordedAggregate(step) {
+    const oldPass = step.pass != null ? step.pass : (step.held_60 != null ? step.held_60 : null);
+    const p95 = step.p95_ms;
+    const interrupted = step.worst_ms != null && step.worst_ms > SCORING.interruptMs;
+    const p95Fail = p95 != null && p95 > SCORING.p95FailMs;
+    return {
+      old_pass: oldPass,
+      new_pass: interrupted ? null : !p95Fail,
+      interrupted: interrupted,
+      basis: interrupted
+        ? 'window contains a frame > ' + SCORING.interruptMs + ' ms (worst ' + step.worst_ms + ' ms): would be discarded and repeated'
+        : 'recorded p95 ' + p95 + ' ms ' + (p95Fail ? '>' : '<=') + ' ' + SCORING.p95FailMs + ' ms; per-frame data not recorded, so settle and the two-window 1% low test are not replayable frame-by-frame'
+    };
+  }
+
+  // Interruption decision, shared by the page and the replay.
+  // kind: 'long_frame' | 'page_hidden' | 'page_blur' | 'raf_gap'
+  function decideInterruption(repeatsSoFar, maxRepeats) {
+    const lim = maxRepeats != null ? maxRepeats : SCORING.maxRepeats;
+    if (repeatsSoFar < lim) return { action: 'discard_and_repeat', repeat_limit_hit: false };
+    return { action: 'repeat_limit_hit_scored_anyway', repeat_limit_hit: true };
+  }
+
+  function interruptionEvent(o) {
+    return {
+      t: o.t,
+      type: 'interruption',
+      interruption: o.kind,
+      phase: o.phase,
+      step_or_bucket: o.where,
+      duration_ms: o.durationMs != null ? rn(o.durationMs, 10) : null,
+      action: o.action,
+      repeat_index: o.repeatIndex,
+      msg: 'Interruption (' + o.kind + ') in ' + o.phase + ' ' + o.where + ': ' +
+        (o.durationMs != null ? rn(o.durationMs, 10) + ' ms; ' : '') + o.action
+    };
+  }
+
+  function displayLine(hz) {
+    const x = hz != null ? hz : 'not measured';
+    return 'Display ran at ' + x + ' Hz during the hands-off run (Samsung Adaptive may hold 60 Hz without touch input)';
+  }
+
+
+  // ---- v1.1.0 hold / baseline controller (pure; page and Node tests share it) ----
+  const PLAN = {
+    hardCapS: 4500,          // 75:00 wall-clock hard cap
+    holdS: 1200,             // 20:00 continuous hold required for the baseline
+    phase3S: 300,            // 5:00 light load
+    lateFailS: 1140,         // a hold that fails late, around minute 19
+    stepDown: 0.04,          // 4% step down after a failed hold
+    bigStepDown: 0.10,       // larger safe step down if a further full re-hold could not fit
+    confirmWindows: 3,       // top level must pass 3 consecutive settled windows before the hold
+    bisectWithin: 1.02       // bisect until hi/lo <= 1.02
+  };
+
+  // Decide what to do when the current hold has a sustained failure.
+  // st: { wallElapsedS, holdsCompleted20: number of levels that completed a full 20-min hold,
+  //       stepDowns: count so far, level }
+  function holdFailDecision(st, plan) {
+    const P = plan || PLAN;
+    const remaining = P.hardCapS - st.wallElapsedS;
+    const need = P.holdS + P.phase3S;
+    if (remaining >= need) {
+      return { action: 'step_down_full_rehold', factor: 1 - P.stepDown, phase3: 'full', remaining_s: remaining,
+        note: 'step down ' + Math.round(P.stepDown * 100) + '% and re-hold for a full 20:00 (fits with Phase 3)' };
+    }
+    if (remaining >= P.holdS) {
+      return { action: 'step_down_full_rehold_shorten_phase3', factor: 1 - P.stepDown, phase3: 'shortened', remaining_s: remaining,
+        note: 'step down ' + Math.round(P.stepDown * 100) + '% and re-hold for a full 20:00; Phase 3 shortened to fit the 75 min cap' };
+    }
+    return { action: 'no_full_rehold_fits', factor: 1 - P.bigStepDown, phase3: 'shortened', remaining_s: remaining,
+      note: 'a full 20:00 re-hold no longer fits before the 75 min cap even with Phase 3 skipped; baseline falls back to the last level that completed a full 20:00 hold, or is reported as not established' };
+  }
+
+  function worstCasePlan(phase1S, plan) {
+    const P = plan || PLAN;
+    const one = phase1S + P.lateFailS + P.holdS + P.phase3S;
+    const two = phase1S + 2 * P.lateFailS + P.holdS + P.phase3S;
+    return { phase1_s: phase1S, one_late_fail_total_s: one, two_late_fails_total_s: two, cap_s: P.hardCapS,
+      one_late_fail_fits: one <= P.hardCapS, two_late_fails_fit: two <= P.hardCapS };
+  }
+
   const api = {
     LIGHT_HARD_CAP: LIGHT_HARD_CAP,
     LOAD_MIN: LOAD_MIN,
@@ -493,7 +685,17 @@
     computeBudgets: computeBudgets,
     createMemoryMonitor: createMemoryMonitor,
     createTouchLatencyMonitor: createTouchLatencyMonitor,
-    detectRefreshRate: detectRefreshRate
+    detectRefreshRate: detectRefreshRate,
+    SCORING: SCORING,
+    settleSplit: settleSplit,
+    scoreWindow: scoreWindow,
+    scoreRecordedAggregate: scoreRecordedAggregate,
+    decideInterruption: decideInterruption,
+    interruptionEvent: interruptionEvent,
+    displayLine: displayLine,
+    PLAN: PLAN,
+    holdFailDecision: holdFailDecision,
+    worstCasePlan: worstCasePlan
   };
 
   if (typeof module !== 'undefined' && module.exports) {

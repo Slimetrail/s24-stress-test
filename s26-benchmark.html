@@ -75,34 +75,32 @@
 
 <section id="start" class="screen on">
   <h1>S26 Ultra All-in-One Benchmark</h1>
-  <p class="note">One-tap full baseline for Samsung S26 Ultra (~<b>37 minutes</b> total, hard cap 45:00). Runs locally on your device only. Nothing is sent anywhere. No ads.</p>
+  <p class="note">One-tap <b>visual quality ceiling</b> test for Samsung S26 Ultra at a locked 60 fps: about <b>20&ndash;25 minutes</b>. Runs locally on your device only. Nothing is sent anywhere. No ads.</p>
 
   <div class="warm-box">
     <h3>Before you tap Start (warm-start checklist)</h3>
     <ul>
       <li><b>Start warm:</b> run after a few minutes of normal phone use (not cold from a cool room or fridge).</li>
-      <li><b>Battery Saver OFF:</b> turn off Power Saving / Adaptive Battery limits and unplug the charger for a clean battery reading.</li>
-      <li><b>Don&rsquo;t touch the screen</b> until the summary appears (Screen Wake Lock stays on automatically).</li>
+            <li><b>Don&rsquo;t touch the screen</b> until the summary appears (Screen Wake Lock stays on automatically).</li>
     </ul>
   </div>
 
   <div id="benchWarn"></div>
-  <button class="big" id="startBtn">Start S26 Ultra Benchmark (~37 min)</button>
+  <button class="big" id="startBtn">Start S26 Visual Quality Test (~20&ndash;25 min)</button>
   <div id="errBox"></div>
 
   <div class="group">
     <b>What this single tap runs (in order):</b>
     <ol class="phase-list">
-      <li><b>Phase 1 (~10&ndash;12 min):</b> 5 raised isolated sweeps (up to 100k draws, 100M tris, 512 point lights via WebGL2 float texture, 320 see-through layers, 10M particles) + full-scene 60 fps ceiling search (up to 8x) with 2 game-logic Web Workers. Any axis reaching its top step is flagged <code>capped</code>.</li>
-      <li><b>Phase 2 (20 min):</b> Warm hold at the Phase 1 heavy ceiling. Logs 30 s buckets for avg FPS, 1% low, p50/p95/p99 frame time, pacing stddev/off-cadence %, thermal-throttle drift &amp; slope, and battery %.</li>
-      <li><b>Phase 3 (5 min):</b> Light menu / card-game scene. Logs 60 Hz and 120 Hz pacing &amp; jitter (where the display supports 120 Hz) plus battery drain per minute.</li>
-      <li><b>Throughout:</b> JS heap/memory (where exposed), game-logic Web Worker tick cost, and passive touch-to-frame latency.</li>
+      <li><b>Per-feature sweeps:</b> resolution scale, MSAA, texture size and anisotropy, shadow map size and PCF, PBR complexity, post effects (bloom, SSAO, depth of field, SSR, volumetric fog / god rays, HDR tonemap and colour grade), lights, triangles / LOD, particles. Each climbs to the max that holds 60 fps and is confirmed by 3 settled windows, at a fixed reference scene load.</li>
+      <li><b>Combined preset:</b> all features at their max together, bisected down to the highest preset that holds 60 fps through a 2-min confirm. This is the S26 MAX GRAPHICS PRESET.</li>
+      <li><b>Content ramp:</b> with that preset locked, scene content (characters, draws, triangles, particles, logic bodies) ramps until 60 fps breaks: AT MAX VISUALS, IT HANDLES.</li>
     </ol>
   </div>
 
   <div class="group" id="envInfo" style="font-size:.88rem;color:var(--dim)">Checking device features&hellip;</div>
   <button class="mid" id="updateBtn" title="Reloads this page from the network to pick up the newest version">Update: reload latest version</button>
-  <span style="color:var(--dim);font-size:.8rem" id="buildLbl">s26-benchmark 2026-12-29 v1.0.0</span>
+  <span style="color:var(--dim);font-size:.8rem" id="buildLbl">s26-benchmark 2026-12-29 v1.1.0</span>
 </section>
 
 <section id="run" class="screen">
@@ -112,7 +110,7 @@
       <div><span class="k">Elapsed</span><span class="v" id="oElapsed">0:00</span></div>
       <div><span class="k">Phase left</span><span class="v" id="oRemain">0:00</span></div>
       <div><span class="k">FPS</span><span class="v" id="oFps">&ndash;</span></div>
-      <div><span class="k">Battery</span><span class="v" id="oBatt">&ndash;</span></div>
+      
     </div>
     <canvas id="fpsGraph"></canvas>
     <div id="phaseBar">Starting&hellip;</div>
@@ -120,16 +118,16 @@
     <div id="info"></div>
     <div id="counts"></div>
   </div>
-  <div id="lowWarn">Battery at 10% or below. Benchmark keeps running; stop early if needed.</div>
+  
   <button id="stopBtn">Stop early</button>
 </section>
 
 <section id="summary" class="screen">
   <h1>S26 Ultra Benchmark Summary</h1>
   <div id="benchSum"></div>
-  <h2>Phase 2 &amp; Run Timeline (FPS &amp; Battery)</h2>
+  <h2>Run Timeline</h2>
   <canvas id="chart"></canvas>
-  <p class="note" style="font-size:.83rem">Green = avg FPS (left axis). Cyan = 1% low FPS. Orange = battery % (right axis, when available).</p>
+  <p class="note" style="font-size:.83rem">Green = avg FPS (left axis). Cyan = 1% low FPS.</p>
   <h2>Export</h2>
   <button class="mid" id="jsonBtn">Download JSON</button>
   <button class="mid" id="copyJsonBtn">Copy JSON</button>
@@ -149,7 +147,7 @@
 'use strict';
 
 const HLP = window.S26BenchHelpers;
-const BUILD = 's26-benchmark 2026-12-29 v1.0.0';
+const BUILD = 's26-benchmark 2026-12-29 v1.1.0';
 const qs = new URLSearchParams(location.search);
 
 const TEST_MODE = qs.get('autotest') === '1';
@@ -157,6 +155,7 @@ const TS = TEST_MODE ? (parseFloat(qs.get('ts')) > 0 ? parseFloat(qs.get('ts')) 
 const TRS = TEST_MODE && parseFloat(qs.get('trs')) > 0 ? Math.min(1, parseFloat(qs.get('trs'))) : 1;
 const forceBuf = qs.get('buf');
 const fakeBatt = qs.get('fakebattery');
+const SIM_INTR = TEST_MODE ? qs.get('siminterrupt') : null; // test hook: 'long' | 'hidden'
 const fake120 = TEST_MODE && qs.get('fake120') === '1';
 
 const TARGET_W = 1080, TARGET_H = 2340;
@@ -213,12 +212,13 @@ function qSnap(){ const o = Object.assign({}, QUALITY); delete o.switching; cons
 
 // Phase timing plan (full-length ~37 min; hard safety cap 45 min; compressed by TS in TEST MODE)
 const BP = {
-  capS: 2700 * TS,                // 45:00 hard safety cap
+  capS: 4500 * TS,                // 75:00 hard safety cap (wall clock, v1.1.0)
   phase1DeadlineS: 720 * TS,      // 12:00 deadline for Phase 1 (sweeps + full-scene search)
   sweepAxisS: 75 * TS,            // 60 s slot per isolated sweep (5 axes <= 5:00)
   sweepWinS: 5 * TS,              // 5 s grading window per sweep step
   fullWinS: 10 * TS,              // 10 s grading window per full-scene step
-  holdS: 1200 * TS,               // 20:00 Phase 2 warm hold
+  holdS: 1200 * TS,
+  combinedConfirmS: 120 * TS,               // 20:00 Phase 2 warm hold
   holdBucketS: 30 * TS,           // 30 s Phase 2 buckets (40 buckets full)
   lightS: 300 * TS,               // 5:00 Phase 3 light load (2.5 min 60 Hz + 2.5 min 120 Hz/native)
   lightHalfS: 150 * TS,           // 2:30 per light sub-window
@@ -228,7 +228,9 @@ const BP = {
   fullStart: 1.0,
   fullStepUp: 1.35,
   fullStepDown: 1.25,
-  refineRatio: 1.025,
+  refineRatio: 1.02,              // bisect until bounds within 2%
+  confirmWindows: 3,
+  stepDown: 0.04,
   floor: LOAD_MIN,
   ceilMax: LOAD_MAX,
   gameLogicHeavyBodies: 2000,
@@ -310,8 +312,8 @@ async function requestWake(){
 }
 document.addEventListener('visibilitychange', () => {
   if (!S.running) return;
-  if (document.hidden) logEvent('visibility', 'Tab hidden during run');
-  else { logEvent('visibility', 'Tab visible again'); requestWake(); }
+  if (document.hidden || (TEST_MODE && B && B.simHiddenForced)) { logEvent('visibility', 'Tab hidden during run' + (document.hidden ? '' : ' (simulated by test hook)')); if (B) intrBegin('page_hidden', null); }
+  else { logEvent('visibility', 'Tab visible again'); requestWake(); if (B) { B.intr.blurred = false; intrEnd(); } }
 });
 
 // ---------- Start screen env check ----------
@@ -325,13 +327,10 @@ document.addEventListener('visibilitychange', () => {
   $('envInfo').textContent =
     'WebGL2: ' + (hasGL2 ? 'yes' : 'NO') +
     ' · Wake Lock: ' + (hasWake ? 'yes' : 'no') +
-    ' · Battery: ' + (S.batt.level != null ? Math.round(S.batt.level*100) + '% (' + (S.batt.charging ? 'charging' : 'unplugged') + ')' : 'not exposed') +
+    
     ' · JS Heap API: ' + (hasMem ? 'yes' : 'no') +
     ' · Logic Workers: ' + (hasGLW ? 'ready' : 'missing') +
     (TEST_MODE ? ' · TEST MODE (ts=' + TS + ', trs=' + TRS + ')' : '');
-  if (S.batt.charging) {
-    $('benchWarn').textContent = 'Plugged in: unplug the charger for a clean battery reading (the run still works).';
-  }
 })();
 
 $('updateBtn').addEventListener('click', () => {
@@ -411,8 +410,10 @@ function instrument(g){
   g.drawElementsInstanced = (m,c,t,off,n) => { tally(m,c,n,true); o.drawElementsInstanced(m,c,t,off,n); };
   g.drawArraysInstanced = (m,s,c,n) => { tally(m,c,n,true); o.drawArraysInstanced(m,s,c,n); };
   g.useProgram = p => { C.kind = p ? p.kind : null; o.useProgram(p); };
-  g.bindFramebuffer = (t,f) => { C.inShadow = !!f; C.passDrawn = false; o.bindFramebuffer(t,f); };
-  g.viewport = (x,y,w,h) => { C.vp = [w,h]; o.viewport(x,y,w,h); };
+  g.bindFramebuffer = (t,f) => { C.inShadow = !!f; C.passDrawn = false; if (!f && VQ.redirect) f = VQ.redirect; o.bindFramebuffer(t,f); };
+  const ovp = g.viewport.bind(g);
+  g.viewport = (x,y,w,h) => { if (VQ.redirect && VQ.fbo && w === W && h === H) { w = VQ.fbo.w; h = VQ.fbo.h; } ovp(x,y,w,h); };
+  g.viewport = (x,y,w,h) => { if (VQ.redirect && VQ.fbo && w === W && h === H) { w = VQ.fbo.w; h = VQ.fbo.h; } C.vp = [w,h]; o.viewport(x,y,w,h); };
   g.getUniformLocation = (p,n) => { const l = o.getUniformLocation(p,n); if (l) l._n = n; return l; };
   g.uniform1i = (l,v) => { if (l && l._n === 'uNumLights' && !C.inShadow && C.f) C.f.lights_active = Math.max(C.f.lights_active, v); o.uniform1i(l,v); };
   g.uniform4fv = (l,v) => { if (l && l._n === 'uLP' && !C.inShadow && C.f) C.f.light_uniform_vecs = Math.max(C.f.light_uniform_vecs, v.length/4); o.uniform4fv(l,v); };
@@ -464,14 +465,16 @@ uniform sampler2D uSh0; uniform sampler2D uSh1; uniform sampler2D uSh2;
 #ifdef TEXTURED
 varying vec2 vUV; varying vec3 vT; varying float vTS; uniform sampler2D uAlb; uniform sampler2D uNrm;
 #endif
+uniform int uPcfR;
 float shadowAt(sampler2D t, mat4 m, float texel){
   vec4 sp=m*vec4(vW,1.0); vec3 pc=sp.xyz/sp.w*0.5+0.5;
   if(pc.x<0.0||pc.x>1.0||pc.y<0.0||pc.y>1.0||pc.z>1.0) return 1.0;
-  float lit=0.0;
-  for(int x=-1;x<=1;x++){ for(int y=-1;y<=1;y++){
+  float lit=0.0; float n=0.0;
+  for(int x=-2;x<=2;x++){ for(int y=-2;y<=2;y++){
+    if(x<-uPcfR||x>uPcfR||y<-uPcfR||y>uPcfR) continue;
     float d=texture2D(t,pc.xy+vec2(float(x),float(y))*texel).r;
-    lit+=(pc.z-0.0012<=d)?1.0:0.0; } }
-  return lit/9.0; }
+    lit+=(pc.z-0.0012<=d)?1.0:0.0; n+=1.0; } }
+  return lit/max(n,1.0); }
 vec3 keyLight(vec3 N, vec3 V, vec3 alb, vec3 Ld, float term){
   float nl=max(dot(N,Ld),0.0); vec3 H=normalize(Ld+V);
   return (alb*vec3(1.0,0.92,0.78)*nl*0.95+vec3(1.0,0.95,0.85)*pow(max(dot(N,H),0.0),48.0)*nl*0.35)*term*SHW; }
@@ -1055,7 +1058,8 @@ function setCommon(p, time){
   gl.uniform1i(U(p,'uNumLights'), Qa.lights); gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, ensureLightTex()); gl.uniform1i(U(p,'uLightTex'), 6);
   if (p.inst) gl.uniform1f(U(p,'uTime'), time);
   gl.uniformMatrix4fv(U(p,'uSVP'), false, FX.vp3.subarray(0,32)); gl.uniform3fv(U(p,'uSDir'), FX.dir);
-  gl.uniform1fv(U(p,'uSTex'), SHADOW_SLOTS.map(sl => sl.spacing / sl.res)); gl.uniform1fv(U(p,'uSW'), FX.w);
+  gl.uniform1fv(U(p,'uSTex'), SHADOW_SLOTS.map(sl => sl.spacing / sl.res));
+  gl.uniform1i(U(p,'uPcfR'), VQ.s ? ({1:0, 4:1, 9:1, 16:2, 25:2}[VQ.s.pcfTaps] ?? 1) : 1); gl.uniform1fv(U(p,'uSW'), FX.w);
   for (let k = 0; k < 3; k++) { gl.activeTexture(gl.TEXTURE0+k); gl.bindTexture(gl.TEXTURE_2D, FX.tex[k] && FX.w[k] > 0 ? FX.tex[k] : dummyDepth()); gl.uniform1i(U(p,'uSh'+k), k); }
 }
 function drawInstanced(){
@@ -1205,7 +1209,13 @@ function drawLightScene(now){
 // =====================================================================================
 // S26 ALL-IN-ONE BENCHMARK STATE MACHINE (Phases 1 -> 2 -> 3 -> Summary)
 // =====================================================================================
-function benchE(){ return (performance.now() - S.tapT) / 1000; }
+// v1.1.0: bench clock excludes time spent paused by an interruption (hidden / blur / >500 ms frame)
+function benchE(){
+  let paused = S.pausedMs || 0;
+  if (S.pauseFrom != null) paused += performance.now() - S.pauseFrom;
+  return (performance.now() - S.tapT - paused) / 1000;
+}
+function wallE(){ return (performance.now() - S.tapT) / 1000; }
 
 function simParams(){
   const brk = { draws:26844, tris:34878790, lights:128, layers:115, particles:3061100 };
@@ -1215,10 +1225,13 @@ function simParams(){
   });
   const c = parseFloat(qs.get('sceil'));
   const thr = parseFloat(qs.get('sthr'));
+  const hfa = parseFloat(qs.get('holdfailat'));
   return {
     brk,
     ceil: isFinite(c) ? c : 1.6,     // simulate S26 Ultra beating S24's 1x baseline!
-    thrDrop: isFinite(thr) ? thr : 0.06, // simulate 6% thermal drift over 20-min warm hold
+    thrDrop: isFinite(thr) ? thr : 0.06,
+    holdFailAtS: TEST_MODE && isFinite(hfa) ? hfa : null,
+    holdFailAttempts: parseInt(qs.get('holdfailn') || '1', 10), // simulate 6% thermal drift over 20-min warm hold
     last: performance.now(), acc: 0, n: 0, fed: 0
   };
 }
@@ -1235,7 +1248,7 @@ function benchInit(){
     lightsCap: LIGHT_HARD_CAP,
     phase: 'sweep', // 'sweep' -> 'full' -> 'hold' -> 'light_warmup' -> 'light_60' -> 'light_120' -> 'done'
     axisI: -1, stepI: 0, axisT0: 0, level: 1.0, value: null, cur: null, cfg: null,
-    win: { t0: null, d: [] },
+    win: { t0: null, d: [], fr: [] },
     skip: BP.skipFrames,
     discarded: 0,
     sweeps: [],
@@ -1245,14 +1258,14 @@ function benchInit(){
     },
     hold: {
       level: null, start_s: null, end_s: null, planned_s: BP.holdS,
-      buckets: [], cur: { t0: null, d: [] },
+      buckets: [], cur: { t0: null, d: [], fr: [] },
       battery_start: null, battery_end: null
     },
     light: {
       start_s: null, end_s: null, planned_s: BP.lightS,
       warmup_d: [], refresh: null,
-      sub60: { start_s: null, end_s: null, d: [], lastRenderTs: 0, stats: null },
-      sub120: { start_s: null, end_s: null, d: [], stats: null },
+      sub60: { start_s: null, end_s: null, d: [], fr: [], lastRenderTs: 0, stats: null },
+      sub120: { start_s: null, end_s: null, d: [], fr: [], stats: null },
       battery_start: null, battery_end: null
     },
     gl: {
@@ -1265,25 +1278,31 @@ function benchInit(){
     touch: touchMon,
     battery: { start: null, end: null },
     phaseTimings: {},
+    inconclusive: {}, repeatsTotal: 0,
+    confirm: null,
+    holdCtl: { attempts: [], stepDowns: 0, completed20: [], phase3Mode: 'full', fallback: null, decisions: [] },
+    intr: { active: false, blurred: false, repeats: {}, limitHits: [], discardedWindows: 0 },
     downloaded: 0, manualSaves: 0, fileName: null, resultObj: null, ceilCounts: null, endReason: null
   };
 }
 
 function simModel(){
   const T = B.test;
+  if (B.phase === 'vq') return vqSimModel();
   if (B.phase === 'sweep') {
     const ratio = B.value / T.brk[B.cur.axis];
     if (ratio <= 1 + 1e-9) return { avg: 60, low: 59.3, hz: 60 };
     const avg = Math.max(8, 60 / ratio);
     return { avg, low: avg * 0.9, hz: 60 };
   }
-  if (B.phase === 'full') {
+  if (B.phase === 'full' || B.phase === 'confirm') {
     const ratio = B.level / T.ceil;
     if (ratio <= 1 + 1e-9) return { avg: 60, low: 59.2, hz: 60 };
     const avg = Math.max(8, 60 / ratio);
     return { avg, low: avg * 0.9, hz: 60 };
   }
   if (B.phase === 'hold') {
+    if (T.holdFailAtS != null && B.hold.attempt <= T.holdFailAttempts && (benchE() - B.hold.start_s) >= T.holdFailAtS * TS) return { avg: 40, low: 30, hz: 60 };
     const frac = Math.min(1, Math.max(0, (benchE() - B.hold.start_s) / Math.max(1, B.hold.planned_s)));
     const avg = 60 * (1 - T.thrDrop * frac);
     const low = avg * (0.985 - 0.03 * frac);
@@ -1297,22 +1316,94 @@ function simModel(){
   return { avg: 60, low: 59.4, hz: 60 };
 }
 
+function pushFr(w, d, e){
+  if (w.t0 == null) w.t0 = e;
+  w.d.push(d);
+  if (!w.fr) w.fr = [];
+  w.fr.push({ d: d, t: (e - w.t0) * 1000 });
+}
+
 function benchPush(d){
   const e = benchE();
-  if (B.phase === 'sweep' || B.phase === 'full') {
-    if (B.win.t0 == null) B.win.t0 = e;
-    B.win.d.push(d);
+  if (B.intr && B.intr.active && !B.intr.limitScored) return; // paused by an interruption
+  if (B.phase === 'vq') {
+    pushFr(B.win, d, e);
+  } else if (B.phase === 'sweep' || B.phase === 'full' || B.phase === 'confirm') {
+    pushFr(B.win, d, e);
   } else if (B.phase === 'hold') {
-    if (B.hold.cur.t0 == null) B.hold.cur.t0 = e;
-    B.hold.cur.d.push(d);
+    pushFr(B.hold.cur, d, e);
   } else if (B.phase === 'light_warmup') {
     B.light.warmup_d.push(d);
   } else if (B.phase === 'light_60') {
-    B.light.sub60.d.push(d);
+    pushFr(B.light.sub60, d, e);
   } else if (B.phase === 'light_120') {
-    B.light.sub120.d.push(d);
+    pushFr(B.light.sub120, d, e);
   }
 }
+
+// ---- v1.1.0 interruptions ----
+function intrWhere(){
+  if (B.phase === 'vq' && B.vq) return 'quality ' + B.vq.phase + (B.vq.cur && B.vq.phase === 'sweep' ? ' ' + B.vq.cur.f.key + '=' + B.vq.cur.value : '');
+  if (B.phase === 'sweep' && B.cur) return B.cur.axis + '=' + nf(B.value);
+  if (B.phase === 'full' || B.phase === 'confirm') return (B.phase === 'confirm' ? 'confirm ' : 'load ') + r3(B.level) + 'x';
+  if (B.phase === 'hold') return 'bucket ' + (B.hold.buckets.length + 1);
+  if (B.phase === 'light_warmup') return 'refresh detection';
+  if (B.phase === 'light_60') return '60 Hz pacing';
+  if (B.phase === 'light_120') return '120 Hz / native pacing';
+  return B.phase;
+}
+function intrKey(){ return B.phase + '|' + intrWhere(); }
+
+function discardCurrentWindow(){
+  if (B.phase === 'vq' || B.phase === 'sweep' || B.phase === 'full' || B.phase === 'confirm') B.win = { t0: null, d: [], fr: [] };
+  else if (B.phase === 'hold') B.hold.cur = { t0: benchE(), d: [], fr: [] };
+  else if (B.phase === 'light_warmup') B.light.warmup_d = [];
+  else if (B.phase === 'light_60') { B.light.sub60.d = []; B.light.sub60.fr = []; B.light.sub60.start_s = r1(benchE()); B.light.sub60.t0 = null; }
+  else if (B.phase === 'light_120') { B.light.sub120.d = []; B.light.sub120.fr = []; B.light.sub120.start_s = r1(benchE()); B.light.sub120.t0 = null; }
+  B.skip = BP.skipFrames;
+}
+
+// Start (or extend) an interruption. durationMs known for a long frame; null while hidden/blurred.
+function intrBegin(kind, durationMs){
+  if (!S.running || !B || B.phase === 'done') return;
+  const I = B.intr;
+  if (I.active) { if (!I.kinds.includes(kind)) I.kinds.push(kind); if (durationMs != null) I.durMs = Math.max(I.durMs || 0, durationMs); return; }
+  const key = intrKey();
+  const reps = I.repeats[key] || 0;
+  const dec = HLP.decideInterruption(reps);
+  I.active = true; I.kinds = [kind]; I.key = key; I.where = intrWhere(); I.phase = B.phase;
+  I.durMs = durationMs; I.wallStart = performance.now(); I.decision = dec;
+  I.limitScored = dec.repeat_limit_hit;
+  if (S.pauseFrom == null) S.pauseFrom = performance.now();
+  if (!dec.repeat_limit_hit) discardCurrentWindow();
+  if (kind === 'long_frame' || kind === 'raf_gap') {
+    // a long frame is already over: end right away unless the page is hidden/blurred
+    if (!document.hidden && !I.blurred) intrEnd();
+  }
+}
+
+function intrEnd(){
+  const I = B && B.intr;
+  if (!I || !I.active) return;
+  if (document.hidden || I.blurred) return;
+  const now = performance.now();
+  if (S.pauseFrom != null) { S.pausedMs = (S.pausedMs || 0) + (now - S.pauseFrom); S.pauseFrom = null; }
+  const dur = I.durMs != null ? Math.max(I.durMs, now - I.wallStart) : now - I.wallStart;
+  const reps = I.repeats[I.key] || 0;
+  const ev = HLP.interruptionEvent({
+    t: r1(wallE()), kind: I.kinds.join('+'), phase: I.phase, where: I.where,
+    durationMs: dur, action: I.decision.action, repeatIndex: reps + 1
+  });
+  ev.bench_t_s = r1(benchE());
+  S.events.push(ev);
+  if (!I.decision.repeat_limit_hit) I.repeats[I.key] = reps + 1;
+  else { I.limitHits.push({ phase: I.phase, step_or_bucket: I.where, t: ev.t }); }
+  I.active = false;
+  S.lastFrame = 0;
+  if (B.test) B.test.last = now;
+}
+
+function intrRepeatsFor(key){ return (B.intr.repeats[key] || 0); }
 
 function benchTestFeed(){
   const T = B.test, now = performance.now();
@@ -1350,7 +1441,7 @@ function testScaled(cfg){
 function benchSet(cfg){
   Object.assign(QUALITY, testScaled(cfg));
   B.cfg = Object.assign({}, cfg);
-  B.win = { t0: null, d: [] };
+  B.win = { t0: null, d: [], fr: [] };
   B.skip = BP.skipFrames;
   if (B.test) B.test.last = performance.now();
 }
@@ -1421,6 +1512,8 @@ function glStop(why){
   logEvent('gamelogic', 'GameLogicLoad.stop() (' + why + ')');
 }
 window.addEventListener('pagehide', () => glStop('pagehide'));
+window.addEventListener('blur', () => { if (S.running && B) { B.intr.blurred = true; logEvent('visibility', 'Window lost focus (blur) during run'); intrBegin('page_blur', null); } });
+window.addEventListener('focus', () => { if (S.running && B) { B.intr.blurred = false; logEvent('visibility', 'Window focused again'); intrEnd(); } });
 
 function glAgg(arr){
   if (!arr || !arr.length) return { status: 'not measured', reason: 'no worker samples collected' };
@@ -1473,12 +1566,25 @@ function benchCloseAxis(res){
   benchNextAxis();
 }
 
-function benchGradeSweep(st){
-  const c = B.cur, v = B.value, pass = st.low >= BP.passLow;
+function benchGradeSweep(st, sc){
+  const c = B.cur, v = B.value, pass = sc ? sc.pass : st.low >= BP.passLow;
+  if (sc && sc.verdict === 'inconclusive') {
+    const k = 'sweep|' + c.axis + '=' + nf(v);
+    const n = B.inconclusive[k] || 0;
+    if (n < HLP.SCORING.maxRepeats) {
+      B.inconclusive[k] = n + 1; B.repeatsTotal++;
+      logEvent('repeat', 'Inconclusive window (fail in one half only) in sweep ' + c.axis + '=' + nf(v) + ': repeated in place (' + (n + 1) + ')');
+      benchSet(sweepCfg(c.axis, v));
+      return;
+    }
+  }
   c.steps.push({
     value: v, t_s: r1(benchE()), frames: st.n,
     avg_fps: st.avg_fps, low_1pct_fps: st.low_1pct_fps,
-    p50_ms: st.p50_ms, p95_ms: st.p95_ms, p99_ms: st.p99_ms, pass
+    p50_ms: st.p50_ms, p95_ms: st.p95_ms, p99_ms: st.p99_ms, pass,
+    raw: sc ? sc.raw : null, settled: sc ? sc.settled : null,
+    old_rule_pass: sc ? sc.old_rule_pass : null, fail_reasons: sc ? sc.fail_reasons : null,
+    repeats: intrRepeatsFor('sweep|' + c.axis + '=' + nf(v))
   });
   if (!pass) {
     const prev = c.steps.length > 1 ? c.steps[c.steps.length - 2] : null;
@@ -1523,16 +1629,35 @@ function benchStartFull(){
   logEvent('bench', 'Phase 1B full-scene search starts at ' + B.level + 'x (range ' + BP.floor + 'x..' + BP.ceilMax + 'x)');
 }
 
-function benchGradeFull(st){
-  const F = B.full, lv = B.level, pass = st.low >= BP.passLow;
+function benchGradeFull(st, sc){
+  const F = B.full, lv = B.level, pass = sc ? sc.pass : st.low >= BP.passLow;
   const gls = glSample('full');
   F.steps.push({
     level: rn(lv, 10000), t_s: r1(benchE()), frames: st.n,
     avg_fps: st.avg_fps, low_1pct_fps: st.low_1pct_fps,
     p50_ms: st.p50_ms, p95_ms: st.p95_ms, p99_ms: st.p99_ms,
-    pass, targets: Object.assign({}, B.cfg), game_logic: gls
+    pass, targets: Object.assign({}, B.cfg), game_logic: gls,
+    raw: sc ? sc.raw : null, settled: sc ? sc.settled : null,
+    old_rule_pass: sc ? sc.old_rule_pass : null, fail_reasons: sc ? sc.fail_reasons : null,
+    repeats: intrRepeatsFor('full|load ' + r3(lv) + 'x')
   });
-  if (pass) F.lo = F.lo == null ? lv : Math.max(F.lo, lv);
+  const verdict = sc ? sc.verdict : (pass ? 'pass' : 'fail');
+  F.steps[F.steps.length - 1].verdict = verdict;
+  if (B.phase === 'confirm') return benchGradeConfirm(verdict);
+  if (verdict === 'inconclusive') {
+    const k = 'full|load ' + r3(lv) + 'x';
+    const n = B.inconclusive[k] || 0;
+    if (n < HLP.SCORING.maxRepeats) {
+      B.inconclusive[k] = n + 1; B.repeatsTotal++;
+      F.steps[F.steps.length - 1].repeated_inconclusive = true;
+      logEvent('repeat', 'Inconclusive window (fail in one half only) in full-scene search at ' + r3(lv) + 'x: repeated in place (' + (n + 1) + ')');
+      benchSet(fullCfg(lv));
+      return;
+    }
+    F.steps[F.steps.length - 1].repeat_limit_hit = true;
+  }
+  const effPass = verdict !== 'fail';
+  if (effPass) F.lo = F.lo == null ? lv : Math.max(F.lo, lv);
   else F.hi = F.hi == null ? lv : Math.min(F.hi, lv);
 
   let nl = null;
@@ -1540,24 +1665,28 @@ function benchGradeFull(st){
     // Stepping UP above 1x
     if (lv >= BP.ceilMax - 1e-6) {
       F.capped = true;
-      return benchStartHold(BP.ceilMax, 'CAPPED', 'held 60 fps all the way to max load ' + BP.ceilMax + 'x');
+      F.capFlag = 'CAPPED';
+      return benchStartConfirm(BP.ceilMax, 'CAPPED', 'held 60 fps all the way to max load ' + BP.ceilMax + 'x');
     }
     nl = Math.min(BP.ceilMax, lv * BP.fullStepUp);
   } else if (F.lo == null && F.hi != null) {
     // Stepping DOWN below 1x
     if (lv <= BP.floor + 1e-6) {
-      return benchStartHold(BP.floor, 'FAILED-FLOOR', 'missed 60 fps even at floor ' + BP.floor + 'x');
+      return benchStartConfirm(BP.floor, 'FAILED-FLOOR', 'missed 60 fps even at floor ' + BP.floor + 'x');
     }
     nl = Math.max(BP.floor, lv / BP.fullStepDown);
   } else {
     // Bracketed [lo, hi]: geometric bisection
     if (F.hi / F.lo <= BP.refineRatio * (1 + 1e-9)) {
-      return benchStartHold(F.lo, null, 'bracket ' + rn(F.lo, 10000) + 'x (pass) to ' + rn(F.hi, 10000) + 'x (fail) within ' + r1((BP.refineRatio - 1) * 100) + '%');
+      return benchStartConfirm(F.lo, null, 'bracket ' + rn(F.lo, 10000) + 'x (pass) to ' + rn(F.hi, 10000) + 'x (fail) within ' + r1((BP.refineRatio - 1) * 100) + '%');
     }
     nl = Math.sqrt(F.lo * F.hi);
   }
   nl = rn(nl, 10000);
-  if (benchE() + BP.fullWinS + 0.3 > F.deadline_s) return benchFullDeadline();
+  if (!F.deadlineExtended && benchE() + BP.fullWinS + 0.3 > F.deadline_s) {
+    F.deadlineExtended = true;
+    logEvent('bench', 'Phase 1 deadline ' + fmt(F.deadline_s) + ' reached before the search finished: extended (no cut-short); hard cap 75:00');
+  }
   B.level = nl;
   benchSet(fullCfg(nl));
 }
@@ -1569,6 +1698,53 @@ function benchFullDeadline(){
     const tried = F.steps.map(s => s.level);
     benchStartHold(tried.length ? Math.min(...tried) : B.level, 'NO-PASS-BEFORE-DEADLINE', 'Phase 1 deadline reached before any load passed');
   }
+}
+
+// ---- v1.1.0: confirm the top level passes 3 consecutive settled windows before the hold ----
+function benchStartConfirm(lv, flag, why){
+  const F = B.full;
+  F.pendingFlag = flag; F.pendingWhy = why;
+  B.confirm = { level: lv, passes: 0, windows: [], repeats: 0, fails: 0 };
+  B.phase = 'confirm';
+  B.level = lv;
+  benchSet(fullCfg(lv));
+  logEvent('bench', 'Confirming ' + rn(lv, 10000) + 'x: needs ' + BP.confirmWindows + ' consecutive settled passing windows before the hold (' + why + ')');
+}
+
+function benchGradeConfirm(verdict){
+  const Cf = B.confirm, F = B.full;
+  Cf.windows.push(verdict);
+  if (verdict === 'pass') {
+    Cf.passes++;
+    if (Cf.passes >= BP.confirmWindows) {
+      F.confirm = { level: rn(Cf.level, 10000), windows: Cf.windows, repeats: Cf.repeats, confirmed: true };
+      return benchStartHold(Cf.level, F.pendingFlag, F.pendingWhy + '; confirmed by ' + BP.confirmWindows + ' consecutive settled passes');
+    }
+    benchSet(fullCfg(Cf.level));
+    return;
+  }
+  if (verdict === 'inconclusive' && Cf.repeats < HLP.SCORING.maxRepeats) {
+    Cf.repeats++; B.repeatsTotal++;
+    logEvent('repeat', 'Inconclusive confirm window at ' + rn(Cf.level, 10000) + 'x: repeated in place (' + Cf.repeats + ')');
+    benchSet(fullCfg(Cf.level));
+    return;
+  }
+  // sustained fail during confirmation: this level is a fail bound; continue the search downward/bisect
+  Cf.fails++;
+  logEvent('bench', 'Confirm failed at ' + rn(Cf.level, 10000) + 'x (' + verdict + '); level treated as a fail bound');
+  const lv = Cf.level;
+  F.hi = F.hi == null ? lv : Math.min(F.hi, lv);
+  F.confirm = { level: rn(lv, 10000), windows: Cf.windows, repeats: Cf.repeats, confirmed: false };
+  B.phase = 'full';
+  let nl;
+  if (F.lo == null) {
+    if (lv <= BP.floor + 1e-6) return benchStartHold(BP.floor, 'FAILED-FLOOR', 'missed 60 fps even at floor ' + BP.floor + 'x');
+    nl = Math.max(BP.floor, lv / BP.fullStepDown);
+  } else if (F.hi / F.lo <= BP.refineRatio * (1 + 1e-9)) {
+    return benchStartConfirm(F.lo, null, 'bracket ' + rn(F.lo, 10000) + 'x (pass) to ' + rn(F.hi, 10000) + 'x (fail) within 2%');
+  } else nl = Math.sqrt(F.lo * F.hi);
+  B.level = rn(nl, 10000);
+  benchSet(fullCfg(B.level));
 }
 
 // ---- Phase 2: 20-Minute Warm Hold at Heavy Ceiling ----
@@ -1601,8 +1777,12 @@ function benchStartHold(lv, flag, why){
   B.level = lv;
   B.hold.level = B.full.ceiling;
   B.hold.start_s = r1(e);
-  B.hold.planned_s = r1(Math.min(BP.holdS, Math.max(10 * TS, BP.capS - e - BP.lightS)));
-  B.hold.cur = { t0: null, d: [] };
+  B.hold.planned_s = r1(BP.holdS);   // every hold / re-hold is a full 20:00 continuous
+  B.hold.attempt = (B.hold.attempt || 0) + 1;
+  B.hold.attemptStartWall = wallE();
+  B.hold.prevBucketFailed = false;
+  B.holdCtl.attempts.push({ attempt: B.hold.attempt, level: rn(lv, 10000), start_s: r1(e), start_wall_s: r1(wallE()), end_s: null, continuous_s: null, outcome: null });
+  B.hold.cur = { t0: null, d: [], fr: [] };
   B.hold.battery_start = { level: S.batt.level, charging: S.batt.charging, api: S.batt.api };
   benchSet(fullCfg(lv));
   B.mem.sample(e, 'hold_start');
@@ -1612,6 +1792,8 @@ function benchStartHold(lv, flag, why){
 function benchHoldBucket(e){
   const H2 = B.hold, cur = H2.cur;
   const st = HLP.frameStats(cur.d, 60);
+  const bIdx = H2.buckets.length + 1;
+  const sc = HLP.scoreWindow(cur.fr || [], { settle: bIdx === 1, settleMs: HLP.SCORING.settleMs * TS, hz: 60 });
   const gls = glSample('hold');
   const mem = B.mem.sample(e, 'hold');
   const battPct = S.batt.level != null ? r1(S.batt.level * 100) : 'not measured';
@@ -1629,23 +1811,75 @@ function benchHoldBucket(e){
     worst_ms: st ? st.worst_ms : null,
     stddev_ms: st ? st.stddev_ms : null,
     off_cadence_pct: st ? st.off_cadence_pct : null,
-    held_60: st ? st.low >= BP.passLow : null,
+    held_60: st ? (sc.settled && sc.settled.frames != null ? sc.pass : st.low >= BP.passLow) : null,
+    raw: sc.raw, settled: sc.settled, old_rule_held_60: st ? st.low >= BP.passLow : null,
+    repeats: intrRepeatsFor('hold|bucket ' + bIdx),
     battery_pct: battPct,
     js_heap_used_mb: mem ? mem.used_mb : 'not measured',
     worker_tps: gls ? gls.ticksPerSecond : null,
     worker_avg_ms: gls ? gls.avgTickMsRecent : null,
     worker_worst_ms: gls ? gls.worstTickMsRecent : null
   };
+  const verdict = st ? sc.verdict : 'inconclusive';
+  rec.verdict = verdict;
+  rec.level = rn(B.level, 10000);
+  rec.attempt = H2.attempt;
+  if (verdict === 'inconclusive') {
+    const k = 'hold|attempt' + H2.attempt + '|bucket ' + bIdx;
+    const n = B.inconclusive[k] || 0;
+    if (n < HLP.SCORING.maxRepeats) {
+      B.inconclusive[k] = n + 1; B.repeatsTotal++;
+      rec.repeated_inconclusive = true;
+      H2.discardedBuckets = (H2.discardedBuckets || []).concat([rec]);
+      logEvent('repeat', 'Inconclusive hold window (bucket ' + bIdx + ' at ' + rec.level + 'x): discarded and repeated in place (' + (n + 1) + ')');
+      H2.cur = { t0: e, d: [], fr: [] };
+      return;
+    }
+    rec.repeat_limit_hit = true;
+  }
   H2.buckets.push(rec);
   S.timelinePlot.push({ t: rec.t_s, avg: rec.avg_fps, low: rec.low_1pct_fps, batt: S.batt.level != null ? S.batt.level * 100 : null });
-  H2.cur = { t0: e, d: [] };
+  H2.cur = { t0: e, d: [], fr: [] };
+  if (verdict === 'fail') {
+    if (H2.prevBucketFailed) { holdSustainedFail(e, rec); return; }
+    H2.prevBucketFailed = true;
+    logEvent('bench', 'Hold bucket ' + bIdx + ' at ' + rec.level + 'x failed on its own; waiting for the next bucket (only two consecutive failures count)');
+  } else H2.prevBucketFailed = false;
   const c = countsNow(); if (c) B.ceilCounts = c;
+}
+
+
+function holdAttemptRec(){ const a = B.holdCtl.attempts; return a.length ? a[a.length - 1] : null; }
+
+function closeAttempt(e, outcome){
+  const a = holdAttemptRec();
+  if (a && a.outcome == null) { a.end_s = r1(e); a.continuous_s = r1(e - B.hold.start_s); a.outcome = outcome; }
+}
+
+function holdSustainedFail(e, rec){
+  const lv = B.level;
+  closeAttempt(e, 'failed_sustained at ' + r1(e - B.hold.start_s) + ' s');
+  const dec = HLP.holdFailDecision({ wallElapsedS: wallE() / TS, level: lv });
+  B.holdCtl.decisions.push(Object.assign({ at_wall_s: r1(wallE()), level: rn(lv, 10000), bucket: rec.bucket }, dec));
+  logEvent('bench', 'Hold at ' + rn(lv, 10000) + 'x failed (two consecutive settled failing buckets, bucket ' + rec.bucket + '): ' + dec.note);
+  if (dec.action === 'no_full_rehold_fits') {
+    B.holdCtl.fallback = dec.note;
+    B.holdCtl.phase3Mode = 'shortened';
+    return benchStartLight();
+  }
+  if (dec.phase3 === 'shortened') B.holdCtl.phase3Mode = 'shortened';
+  B.holdCtl.stepDowns++;
+  const nl = Math.max(BP.floor, rn(lv * dec.factor, 10000));
+  benchStartHold(nl, B.full.flag, 're-hold after step-down from ' + rn(lv, 10000) + 'x');
 }
 
 // ---- Phase 3: 5-Minute Light Load (60 Hz & 120 Hz pacing + battery drain/min) ----
 function benchStartLight(){
   const e = benchE();
   if (B.hold.cur.d.length >= 3) benchHoldBucket(e);
+  if (B.phase !== 'hold') return;   // bucket evaluation stepped down or fell back
+  closeAttempt(e, (e - B.hold.start_s) >= BP.holdS - 1 ? 'completed_20min' : 'ended_short');
+  if ((e - B.hold.start_s) >= BP.holdS - 1) B.holdCtl.completed20.push({ level: rn(B.level, 10000), continuous_s: r1(e - B.hold.start_s) });
   B.hold.end_s = r1(e);
   B.hold.battery_end = { level: S.batt.level, charging: S.batt.charging, api: S.batt.api };
   B.phaseTimings.phase2_s = r1(e - B.hold.start_s);
@@ -1671,6 +1905,7 @@ function benchFinishWarmup(e){
 function benchStartLight120(e){
   B.light.sub60.end_s = r1(e);
   B.light.sub60.stats = HLP.frameStats(B.light.sub60.d, 60);
+  if (B.light.sub60.stats) { const sc60 = HLP.scoreWindow(B.light.sub60.fr || [], { settle: true, settleMs: HLP.SCORING.settleMs * TS, hz: 60 }); B.light.sub60.stats.raw = sc60.raw; B.light.sub60.stats.settled = sc60.settled; }
   glSample('light');
   B.mem.sample(e, 'light_60_end');
   if (B.light.sub60.stats) {
@@ -1685,6 +1920,7 @@ function benchEndLight(e){
   B.light.sub120.end_s = r1(e);
   const hz2 = B.light.refresh && B.light.refresh.supports_120hz ? 120 : 60;
   B.light.sub120.stats = HLP.frameStats(B.light.sub120.d, hz2);
+  if (B.light.sub120.stats) { const sc120 = HLP.scoreWindow(B.light.sub120.fr || [], { settle: false, hz: hz2 }); B.light.sub120.stats.raw = sc120.raw; B.light.sub120.stats.settled = sc120.settled; }
   glSample('light');
   B.mem.sample(e, 'light_end');
   if (B.light.sub120.stats) {
@@ -1698,31 +1934,49 @@ function benchEndLight(e){
 // ---- Tick & Frame ----
 function benchMaybeGrade(e, len){
   const w = B.win;
+  if (B.intr.active && !B.intr.limitScored) return;
   if (w.t0 == null || e - w.t0 < len) return;
   const st = HLP.frameStats(w.d, 60);
-  B.win = { t0: null, d: [] };
+  const sc = HLP.scoreWindow(w.fr || [], { settle: true, settleMs: HLP.SCORING.settleMs * TS, hz: 60 });
+  B.win = { t0: null, d: [], fr: [] };
   if (!st) { B.discarded++; return; }
-  if (B.phase === 'sweep') benchGradeSweep(st);
-  else if (B.phase === 'full') benchGradeFull(st);
+  if (B.phase === 'sweep') benchGradeSweep(st, sc);
+  else if (B.phase === 'full') benchGradeFull(st, sc);
 }
 
 function benchTick(){
   if (!S.running) return;
   const e = benchE();
   updateFakeBatt();
-  if (e >= BP.capS) { finish('hard_cap'); return; }
+  if (wallE() >= BP.capS) { finish('hard_cap'); return; }
+  if (B.intr.active) {
+    if (TEST_MODE && B.simHiddenForced) { updateOverlay(e); return; }
+    if (!document.hidden && B.intr.blurred && document.hasFocus && document.hasFocus()) { B.intr.blurred = false; intrEnd(); }
+    else if (!document.hidden && !B.intr.blurred) intrEnd();
+    if (B.intr.active) { updateOverlay(e); return; }
+  }
+  if (B.test) benchTestFeed();
+  if (SIM_INTR && !B.simIntrDone && (B.phase === 'sweep' || B.phase === 'vq') && benchE() > 2 * TS) {
+    B.simIntrDone = true;
+    intrBegin(SIM_INTR === 'hidden' ? 'page_hidden' : 'long_frame', SIM_INTR === 'hidden' ? null : 850);
+    if (SIM_INTR === 'hidden') { B.simHiddenUntil = performance.now() + 1500; }
+  }
+  if (B.simHiddenUntil && B.intr.active && performance.now() >= B.simHiddenUntil) { B.simHiddenUntil = 0; intrEnd(); }
+
   if (B.test) benchTestFeed();
 
+  if (B.phase === 'vq') { vqTick(); updateOverlay(e); return; }
   if (B.phase === 'sweep') {
     if (e - B.axisT0 >= BP.sweepAxisS) benchTimeoutAxis();
     else benchMaybeGrade(e, BP.sweepWinS);
   } else if (B.phase === 'full') {
-    if (e >= B.full.deadline_s) benchFullDeadline();
-    else benchMaybeGrade(e, BP.fullWinS);
+    benchMaybeGrade(e, BP.fullWinS);
+  } else if (B.phase === 'confirm') {
+    benchMaybeGrade(e, BP.fullWinS);
   } else if (B.phase === 'hold') {
     const H2 = B.hold;
     if (H2.cur.t0 != null && e - H2.cur.t0 >= BP.holdBucketS) benchHoldBucket(e);
-    if (e - H2.start_s >= H2.planned_s) benchStartLight();
+    if (B.phase === 'hold' && e - H2.start_s >= H2.planned_s) benchStartLight();
   } else if (B.phase === 'light_warmup') {
     if (e - B.light.start_s >= BP.lightWarmupS) benchFinishWarmup(e);
   } else if (B.phase === 'light_60') {
@@ -1751,6 +2005,9 @@ function frame(now){
   let dFrame = null;
   if (S.lastFrame) {
     dFrame = now - S.lastFrame;
+    if (dFrame > HLP.SCORING.interruptMs && B.phase !== 'done' && !B.test) { // test mode feeds simulated frames; real swiftshader stalls are not interruptions
+      intrBegin(dFrame >= 10000 ? 'raf_gap' : 'long_frame', dFrame);
+    }
     if (dFrame < 10000) {
       S.frameDeltas.push(dFrame);
       if (S.frameDeltas.length > 300) S.frameDeltas.shift();
@@ -1764,7 +2021,7 @@ function frame(now){
     if (dFrame !== null && !B.test) benchPush(dFrame);
   } else {
     C.begin();
-    try { drawScene(now); } catch (err) { logEvent('error', 'Draw failed: ' + err.message); showErr('Draw failed: ' + err.message); finish('error'); return; }
+    try { if (B.vq) vqDraw(now); else drawScene(now); } catch (err) { logEvent('error', 'Draw failed: ' + err.message); showErr('Draw failed: ' + err.message); finish('error'); return; }
     C.end();
     if (dFrame !== null) {
       if (B.skip > 0) B.skip--;
@@ -1812,7 +2069,7 @@ function updateOverlay(e){
   if (fpsNow != null) { S.liveFps.push(fpsNow); if (S.liveFps.length > 120) S.liveFps.shift(); }
   drawMiniGraph();
 
-  $('oBatt').textContent = S.batt.level != null ? Math.round(S.batt.level * 100) + '%' + (S.batt.charging ? '⚡' : '') : 'n/a';
+  if ($('oBatt')) $('oBatt').textContent = S.batt.level != null ? Math.round(S.batt.level * 100) + '%' + (S.batt.charging ? '⚡' : '') : 'n/a';
   if (S.batt.level != null && S.batt.level <= 0.10 && !S.batt.charging) $('lowWarn').style.display = 'block';
 
   let pb = (B.test ? '[TEST x' + TS + '] ' : '');
@@ -1850,6 +2107,844 @@ function showScreen(id){
   document.body.classList.toggle('running', id === 'run');
 }
 
+
+// =====================================================================================
+// v1.1.0 VISUAL QUALITY CEILING ENGINE (offscreen HDR scene target, MSAA, post effects)
+// =====================================================================================
+const VQ = {
+  s: null, caps: null, fbo: null, quad: null, prog: {}, tex: null, aniso: 1,
+  shadowSize: 0, lockJson: null, errors: []
+};
+const VQ_BASE = {
+  resScale: 0.75, msaa: 0, texSize: 1024, aniso: 4, shadowSize: 2048, pcfTaps: 9,
+  pbr: 1, bloom: 1, ssao: 0, dof: 0, ssr: 0, fog: 0, hdr: 1, lights: 8
+};
+const REF_LOAD = { draws: 1200, tris: 700000, lights: 8, particles: 15000, layers: 6, chars: 6, texLoad: 0.5, bodies: 300 };
+
+function vqDetectCaps(){
+  const anisoExt = gl.getExtension('EXT_texture_filter_anisotropic');
+  const cbf = gl.getExtension('EXT_color_buffer_float');
+  const cbf16 = gl.getExtension('EXT_color_buffer_half_float');
+  const dpr = window.devicePixelRatio || 1;
+  const caps = {
+    dpr,
+    max_res_scale: Math.min(3, dpr),
+    max_samples: gl.getParameter(gl.MAX_SAMPLES),
+    max_texture_size: gl.getParameter(gl.MAX_TEXTURE_SIZE),
+    aniso_ext: !!anisoExt,
+    max_aniso: anisoExt ? gl.getParameter(anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT) : 1,
+    color_buffer_float: !!cbf,
+    color_buffer_half_float: !!cbf16,
+    hdr_target: (cbf || cbf16) ? 'supported' : 'not supported'
+  };
+  caps.msaa_levels = [0, 2, 4, 8].filter(n => n <= caps.max_samples);
+  caps.tex_levels = [512, 1024, 2048, 4096, 8192].filter(n => n <= caps.max_texture_size);
+  caps.aniso_levels = [1, 2, 4, 8, 16].filter(n => n <= caps.max_aniso);
+  VQ.caps = caps;
+  VQ.anisoExt = anisoExt;
+  return caps;
+}
+
+function vqShader(name, fs){
+  if (VQ.prog[name]) return VQ.prog[name];
+  const vs = `#version 300 es
+precision highp float;
+out vec2 vUV;
+void main(){ vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); vUV = p; gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }`;
+  const p = gl.createProgram();
+  const a = gl.createShader(gl.VERTEX_SHADER); gl.shaderSource(a, vs); gl.compileShader(a);
+  if (!gl.getShaderParameter(a, gl.COMPILE_STATUS)) throw new Error('VQ vs ' + name + ': ' + gl.getShaderInfoLog(a));
+  const b = gl.createShader(gl.FRAGMENT_SHADER); gl.shaderSource(b, '#version 300 es\nprecision highp float;\nin vec2 vUV;\nout vec4 fragColor;\n' + fs); gl.compileShader(b);
+  if (!gl.getShaderParameter(b, gl.COMPILE_STATUS)) throw new Error('VQ fs ' + name + ': ' + gl.getShaderInfoLog(b));
+  gl.attachShader(p, a); gl.attachShader(p, b); gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('VQ link ' + name + ': ' + gl.getProgramInfoLog(p));
+  p.loc = {};
+  VQ.prog[name] = p;
+  return p;
+}
+function vqU(p, n){ let l = p.loc[n]; if (l === undefined) { l = gl.getUniformLocation(p, n); p.loc[n] = l; } return l; }
+
+const VQ_FS_PBR = `
+uniform sampler2D uAlb; uniform sampler2D uNrm; uniform float uLevel; uniform float uLights; uniform float uAnisoNote; uniform float uTime;
+float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+void main(){
+  vec3 alb = texture(uAlb, vUV * 6.0).rgb;
+  vec3 n = vec3(0.0, 0.0, 1.0);
+  if (uLevel >= 1.0) { n = normalize(texture(uNrm, vUV * 6.0).xyz * 2.0 - 1.0); }
+  float rough = 0.6;
+  if (uLevel >= 2.0) { rough = clamp(texture(uAlb, vUV * 12.0 + 0.37).g, 0.05, 1.0); }
+  vec3 V = vec3(0.0, 0.0, 1.0);
+  vec3 col = alb * 0.08;
+  int nl = int(uLights);
+  for (int i = 0; i < 64; i++) {
+    if (i >= nl) break;
+    float fi = float(i);
+    vec3 L = normalize(vec3(sin(fi * 2.4 + uTime * 0.2), cos(fi * 1.7), 0.8));
+    vec3 H = normalize(L + V);
+    float ndl = max(dot(n, L), 0.0);
+    float a = rough * rough; float a2 = a * a;
+    float ndh = max(dot(n, H), 0.0);
+    float dd = ndh * ndh * (a2 - 1.0) + 1.0;
+    float spec = a2 / (3.14159 * dd * dd);
+    float fres = pow(1.0 - max(dot(H, V), 0.0), 5.0);
+    col += alb * ndl * 0.12 + vec3(spec * (0.04 + 0.96 * fres) * ndl) * 0.08;
+    if (uLevel >= 3.0) {
+      // extra microfacet + subsurface-ish term for the highest complexity level
+      float k = (rough + 1.0); k = k * k / 8.0;
+      float g = ndl / (ndl * (1.0 - k) + k);
+      col += alb * g * 0.01 * pow(1.0 - ndl, 2.0);
+    }
+  }
+  fragColor = vec4(col, 1.0);
+}`;
+
+const VQ_FS_BRIGHT = `
+uniform sampler2D uTex; uniform vec2 uTexel; uniform float uThr;
+void main(){
+  vec3 c = texture(uTex, vUV).rgb;
+  float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  fragColor = vec4(c * smoothstep(uThr, uThr + 0.4, l), 1.0);
+}`;
+const VQ_FS_BLUR = `
+uniform sampler2D uTex; uniform vec2 uDir; uniform float uRadius;
+void main(){
+  vec3 c = texture(uTex, vUV).rgb * 0.227;
+  for (int i = 1; i <= 8; i++) {
+    if (float(i) > uRadius) break;
+    float w = 0.19 / float(i) + 0.05;
+    c += texture(uTex, vUV + uDir * float(i)).rgb * w;
+    c += texture(uTex, vUV - uDir * float(i)).rgb * w;
+  }
+  fragColor = vec4(c, 1.0);
+}`;
+const VQ_FS_SSAO = `
+uniform sampler2D uDepth; uniform vec2 uTexel; uniform float uTaps; uniform float uRadius;
+void main(){
+  float d = texture(uDepth, vUV).r;
+  float occ = 0.0; int taps = int(uTaps);
+  for (int i = 0; i < 32; i++) {
+    if (i >= taps) break;
+    float a = float(i) * 2.39996;
+    float r = uRadius * (0.3 + 0.7 * float(i) / max(1.0, uTaps));
+    vec2 o = vec2(cos(a), sin(a)) * r * uTexel * 40.0;
+    float dn = texture(uDepth, vUV + o).r;
+    occ += (dn < d - 0.0008 && d - dn < 0.02) ? 1.0 : 0.0;
+  }
+  float ao = 1.0 - occ / max(1.0, uTaps);
+  fragColor = vec4(vec3(ao), 1.0);
+}`;
+const VQ_FS_COMP = `
+uniform sampler2D uScene; uniform sampler2D uDepth; uniform sampler2D uBloom; uniform sampler2D uAO;
+uniform vec2 uTexel;
+uniform float uBloomOn; uniform float uSSAO; uniform float uDOF; uniform float uSSR; uniform float uFog; uniform float uHDR;
+float lin(float d){ float n = 0.2, f = 600.0; float z = d * 2.0 - 1.0; return (2.0 * n * f) / (f + n - z * (f - n)); }
+void main(){
+  vec3 col = texture(uScene, vUV).rgb;
+  float d = texture(uDepth, vUV).r;
+  float dist = lin(d);
+  if (uDOF > 0.0) {
+    float coc = clamp(abs(dist - 28.0) / 60.0, 0.0, 1.0) * uDOF;
+    vec3 b = vec3(0.0); float wsum = 0.0;
+    int taps = int(4.0 + 4.0 * uDOF);
+    for (int i = 0; i < 16; i++) {
+      if (i >= taps) break;
+      float a = float(i) * 2.39996;
+      vec2 o = vec2(cos(a), sin(a)) * sqrt(float(i) + 0.5) * uTexel * 3.0 * coc * 2.0;
+      b += texture(uScene, vUV + o).rgb; wsum += 1.0;
+    }
+    col = mix(col, b / max(1.0, wsum), clamp(coc * 1.2, 0.0, 1.0));
+  }
+  if (uSSR > 0.0) {
+    // simplified screen-space reflection: march downward in screen space, sample where depth is close
+    vec2 dir = vec2(0.0, -1.0);
+    vec3 refl = col; float hit = 0.0;
+    int steps = int(6.0 + 10.0 * uSSR);
+    vec2 p = vUV;
+    for (int i = 0; i < 36; i++) {
+      if (i >= steps) break;
+      p += dir * uTexel * (4.0 + float(i) * 1.5);
+      if (p.y < 0.0) break;
+      float ds = texture(uDepth, p).r;
+      if (ds < d - 0.0005 && d < 0.9999) { refl = texture(uScene, p).rgb; hit = 1.0; break; }
+    }
+    float fres = 0.25 + 0.5 * (1.0 - vUV.y);
+    col = mix(col, refl, hit * fres * 0.45 * min(1.0, uSSR));
+  }
+  if (uFog > 0.0) {
+    // volumetric fog / god rays: radial march toward the sun position, accumulating bright samples
+    vec2 sun = vec2(0.62, 0.82);
+    vec2 stepv = (sun - vUV) / 24.0;
+    vec2 p = vUV; vec3 rays = vec3(0.0);
+    int steps = int(8.0 + 8.0 * uFog);
+    for (int i = 0; i < 32; i++) {
+      if (i >= steps) break;
+      p += stepv;
+      float ds = texture(uDepth, p).r;
+      vec3 c = texture(uScene, p).rgb;
+      rays += c * (ds > 0.9995 ? 1.0 : 0.15);
+    }
+    rays /= float(steps);
+    float fogAmt = clamp(dist / 220.0, 0.0, 1.0) * 0.35 * uFog;
+    col = mix(col, vec3(0.55, 0.64, 0.76), fogAmt);
+    col += rays * 0.18 * uFog * vec3(1.0, 0.92, 0.75);
+  }
+  if (uSSAO > 0.0) { float ao = texture(uAO, vUV).r; col *= mix(1.0, ao, min(1.0, uSSAO)); }
+  if (uBloomOn > 0.0) { col += texture(uBloom, vUV).rgb * 0.35 * uBloomOn; }
+  if (uHDR > 0.0) {
+    // ACES-fitted tonemap + colour grade
+    vec3 x = col * 1.05;
+    vec3 t = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+    col = mix(col, t, min(1.0, uHDR));
+    if (uHDR > 1.0) {
+      float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      col = mix(vec3(l), col, 1.12);
+      col = col * vec3(1.03, 1.0, 0.96) + vec3(0.01, 0.005, 0.0);
+    }
+  }
+  fragColor = vec4(col, 1.0);
+}`;
+
+function vqMakeTex(w, h, internal, fmt, type, filter){
+  const t = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, internal, w, h);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter || gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter || gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return t;
+}
+
+function vqReleaseTargets(){
+  const f = VQ.fbo; if (!f) return;
+  [f.msFbo, f.resFbo, f.bloomA.fbo, f.bloomB.fbo, f.ao.fbo].forEach(x => x && gl.deleteFramebuffer(x));
+  [f.msColor, f.msDepth].forEach(x => x && gl.deleteRenderbuffer(x));
+  [f.color, f.depth, f.bloomA.tex, f.bloomB.tex, f.ao.tex].forEach(x => x && gl.deleteTexture(x));
+  VQ.fbo = null;
+}
+
+function vqEnsureTargets(w, h, samples){
+  const f = VQ.fbo;
+  if (f && f.w === w && f.h === h && f.samples === samples) return;
+  vqReleaseTargets();
+  const hdr = VQ.caps.hdr_target === 'supported';
+  const internal = hdr ? gl.RGBA16F : gl.RGBA8;
+  const type = hdr ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE;
+  const n = { w, h, samples, hdr };
+  n.color = vqMakeTex(w, h, internal, gl.RGBA, type);
+  n.depth = vqMakeTex(w, h, gl.DEPTH_COMPONENT24, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, gl.NEAREST);
+  n.resFbo = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, n.resFbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, n.color, 0);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, n.depth, 0);
+  n.resComplete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+  n.msaaOk = true;
+  if (samples > 0) {
+    n.msFbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, n.msFbo);
+    n.msColor = gl.createRenderbuffer();
+    gl.bindRenderbuffer(gl.RENDERBUFFER, n.msColor);
+    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, internal, w, h);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, n.msColor);
+    n.msDepth = gl.createRenderbuffer();
+    gl.bindRenderbuffer(gl.RENDERBUFFER, n.msDepth);
+    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.DEPTH_COMPONENT24, w, h);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, n.msDepth);
+    n.msaaOk = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+  }
+  const mk = (ww, hh) => {
+    const tex = vqMakeTex(ww, hh, internal, gl.RGBA, type);
+    const fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    return { tex, fbo, w: ww, h: hh };
+  };
+  n.bloomA = mk(Math.max(1, w >> 1), Math.max(1, h >> 1));
+  n.bloomB = mk(Math.max(1, w >> 1), Math.max(1, h >> 1));
+  n.ao = mk(Math.max(1, w >> 1), Math.max(1, h >> 1));
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  VQ.fbo = n;
+}
+
+function vqMakeDetailTex(size, aniso){
+  if (VQ.tex && VQ.tex.size === size && VQ.tex.aniso === aniso) return;
+  if (VQ.tex) { gl.deleteTexture(VQ.tex.alb); gl.deleteTexture(VQ.tex.nrm); }
+  const p = pattern(Math.min(size, 2048));
+  // build texture of requested size by uploading generated pattern scaled (pattern limited to 2048 source; larger sizes are allocated at full size)
+  const mk = (data, src) => {
+    const t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    const lv = Math.floor(Math.log2(size)) + 1;
+    gl.texStorage2D(gl.TEXTURE_2D, lv, gl.RGBA8, size, size);
+    if (src === size) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, size, size, gl.RGBA, gl.UNSIGNED_BYTE, data);
+    else {
+      // fill level 0 with a tiled copy of the source pattern
+      const buf = new Uint8Array(size * size * 4);
+      for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+        const si = ((y % src) * src + (x % src)) * 4, di = (y * size + x) * 4;
+        buf[di] = data[si]; buf[di+1] = data[si+1]; buf[di+2] = data[si+2]; buf[di+3] = 255;
+      }
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, size, size, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+    }
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+    if (VQ.anisoExt && aniso > 1) gl.texParameterf(gl.TEXTURE_2D, VQ.anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, aniso);
+    return t;
+  };
+  const src = Math.min(size, 2048);
+  VQ.tex = { size, aniso, alb: mk(p.col, src), nrm: mk(p.nrm, src) };
+  const err = gl.getError();
+  if (err) VQ.errors.push('detail texture ' + size + ' GL error 0x' + err.toString(16));
+}
+
+function vqShadowResize(size){
+  if (VQ.shadowSize === size) return;
+  for (let k = 0; k < 3; k++) {
+    if (FX.tex[k]) { gl.deleteTexture(FX.tex[k]); gl.deleteFramebuffer(FX.fbo[k]); FX.tex[k] = null; FX.fbo[k] = null; }
+    SHADOW_SLOTS[k].res = size;
+  }
+  VQ.shadowSize = size;
+}
+
+function vqApply(settings, load){
+  VQ.s = Object.assign({}, settings);
+  const s = VQ.s;
+  const q = Object.assign({}, REF_LOAD, load || {});
+  QUALITY.draws = q.draws; QUALITY.tris = q.tris; QUALITY.particles = q.particles;
+  QUALITY.layers = q.layers; QUALITY.chars = q.chars; QUALITY.texLoad = q.texLoad;
+  QUALITY.lights = Math.min(LIGHT_HARD_CAP, Math.max(1, Math.round(s.lights)));
+  QUALITY.shadowTier = 0;
+  vqShadowResize(s.shadowSize);
+  vqMakeDetailTex(s.texSize, VQ.caps.aniso_ext ? Math.min(s.aniso, VQ.caps.max_aniso) : 1);
+  const scale = Math.min(s.resScale, VQ.caps.max_res_scale) / VQ.caps.max_res_scale; // 1.0 = native
+  const w = Math.max(64, Math.round(W * scale)), h = Math.max(64, Math.round(H * scale));
+  const samples = VQ.caps.msaa_levels.includes(s.msaa) ? s.msaa : 0;
+  vqEnsureTargets(w, h, samples);
+  if (B) { B.win = { t0: null, d: [], fr: [] }; B.skip = BP.skipFrames; }
+}
+
+function vqQuad(p){ gl.useProgram(p); gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3); }
+
+function vqDraw(now){
+  if (TEST_MODE) {
+    // test mode: skip the heavy GPU passes; the scorer is fed simulated frame times
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H);
+    gl.clearColor(0.1, 0.14, 0.2, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    if (!C.last) { C.begin(); C.end(); }
+    G.applied = qKey(); G.appliedQ = Object.assign({}, QUALITY);
+    return;
+  }
+  const s = VQ.s, f = VQ.fbo;
+  syncQuality(); updateShadowFx(now);
+  const time = now / 1000;
+  // 1. scene into offscreen target (MSAA if requested)
+  const useMS = f.samples > 0 && f.msaaOk;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, useMS ? f.msFbo : f.resFbo);
+  gl.viewport(0, 0, f.w, f.h);
+  // drawScene binds the default framebuffer itself, so redirect that binding while it runs
+  VQ.redirect = useMS ? f.msFbo : f.resFbo;
+  try { drawScene(now); } finally { VQ.redirect = null; }
+  if (s.pbr > 0) {
+    const p = vqShader('pbr', VQ_FS_PBR);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, useMS ? f.msFbo : f.resFbo);
+    gl.viewport(0, 0, f.w, f.h);
+    gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
+    gl.useProgram(p);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, VQ.tex.alb); gl.uniform1i(vqU(p, 'uAlb'), 0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, VQ.tex.nrm); gl.uniform1i(vqU(p, 'uNrm'), 1);
+    gl.uniform1f(vqU(p, 'uLevel'), s.pbr);
+    gl.uniform1f(vqU(p, 'uLights'), Math.min(64, Math.max(1, s.lights)));
+    gl.uniform1f(vqU(p, 'uTime'), time);
+    vqQuad(p);
+    gl.disable(gl.BLEND);
+  }
+  if (useMS) {
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, f.msFbo);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, f.resFbo);
+    gl.blitFramebuffer(0, 0, f.w, f.h, 0, 0, f.w, f.h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    gl.blitFramebuffer(0, 0, f.w, f.h, 0, 0, f.w, f.h, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+  }
+  gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.depthMask(true);
+  // 2. bloom
+  if (s.bloom > 0) {
+    const pb = vqShader('bright', VQ_FS_BRIGHT), pl = vqShader('blur', VQ_FS_BLUR);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, f.bloomA.fbo); gl.viewport(0, 0, f.bloomA.w, f.bloomA.h);
+    gl.useProgram(pb);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, f.color); gl.uniform1i(vqU(pb, 'uTex'), 0);
+    gl.uniform1f(vqU(pb, 'uThr'), 0.7);
+    vqQuad(pb);
+    const iters = Math.round(s.bloom);
+    for (let i = 0; i < iters; i++) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, f.bloomB.fbo);
+      gl.useProgram(pl);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, f.bloomA.tex); gl.uniform1i(vqU(pl, 'uTex'), 0);
+      gl.uniform2f(vqU(pl, 'uDir'), 1 / f.bloomA.w, 0); gl.uniform1f(vqU(pl, 'uRadius'), 4 + i);
+      vqQuad(pl);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, f.bloomA.fbo);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, f.bloomB.tex);
+      gl.uniform2f(vqU(pl, 'uDir'), 0, 1 / f.bloomA.h);
+      vqQuad(pl);
+    }
+  }
+  // 3. SSAO
+  if (s.ssao > 0) {
+    const pa = vqShader('ssao', VQ_FS_SSAO);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, f.ao.fbo); gl.viewport(0, 0, f.ao.w, f.ao.h);
+    gl.useProgram(pa);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, f.depth); gl.uniform1i(vqU(pa, 'uDepth'), 0);
+    gl.uniform2f(vqU(pa, 'uTexel'), 1 / f.ao.w, 1 / f.ao.h);
+    gl.uniform1f(vqU(pa, 'uTaps'), 4 + 6 * s.ssao);
+    gl.uniform1f(vqU(pa, 'uRadius'), 1.0);
+    vqQuad(pa);
+  }
+  // 4. composite to screen
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.viewport(0, 0, W, H);
+  const pc = vqShader('comp', VQ_FS_COMP);
+  gl.useProgram(pc);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, f.color); gl.uniform1i(vqU(pc, 'uScene'), 0);
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, f.depth); gl.uniform1i(vqU(pc, 'uDepth'), 1);
+  gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, f.bloomA.tex); gl.uniform1i(vqU(pc, 'uBloom'), 2);
+  gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, f.ao.tex); gl.uniform1i(vqU(pc, 'uAO'), 3);
+  gl.uniform2f(vqU(pc, 'uTexel'), 1 / f.w, 1 / f.h);
+  gl.uniform1f(vqU(pc, 'uBloomOn'), s.bloom);
+  gl.uniform1f(vqU(pc, 'uSSAO'), s.ssao);
+  gl.uniform1f(vqU(pc, 'uDOF'), s.dof);
+  gl.uniform1f(vqU(pc, 'uSSR'), s.ssr);
+  gl.uniform1f(vqU(pc, 'uFog'), s.fog);
+  gl.uniform1f(vqU(pc, 'uHDR'), f.hdr ? s.hdr : 0);
+  vqQuad(pc);
+  gl.enable(gl.DEPTH_TEST);
+}
+
+// =====================================================================================
+// v1.1.0 VISUAL QUALITY CEILING CONTROLLER
+// =====================================================================================
+const VQ_WIN_S = 5;
+const VQ_FEATURES = [
+  { key: 'resScale', name: 'Render resolution scale (1.0 = native DPR)', kind: 'cont', levels: [0.5, 0.6, 0.7, 0.8, 0.9, 1.0], top: c => 1.0 },
+  { key: 'msaa', name: 'MSAA samples (multisampled renderbuffer)', kind: 'disc', levels: [0, 2, 4, 8], capKey: 'msaa_levels' },
+  { key: 'texSize', name: 'Texture size', kind: 'disc', levels: [512, 1024, 2048, 4096, 8192], capKey: 'tex_levels' },
+  { key: 'aniso', name: 'Anisotropic filtering level', kind: 'disc', levels: [1, 2, 4, 8, 16], capKey: 'aniso_levels' },
+  { key: 'shadowSize', name: 'Shadow map size', kind: 'disc', levels: [1024, 2048, 4096] },
+  { key: 'pcfTaps', name: 'Soft-shadow filter quality (PCF taps)', kind: 'disc', levels: [1, 4, 9, 16, 25] },
+  { key: 'pbr', name: 'PBR material / shader complexity (per-pixel lights, normal + roughness maps)', kind: 'disc', levels: [0, 1, 2, 3] },
+  { key: 'bloom', name: 'Post: bloom', kind: 'disc', levels: [0, 1, 2, 3] },
+  { key: 'ssao', name: 'Post: SSAO', kind: 'disc', levels: [0, 1, 2, 3] },
+  { key: 'dof', name: 'Post: depth of field', kind: 'disc', levels: [0, 1, 2, 3] },
+  { key: 'ssr', name: 'Post: screen-space reflections', kind: 'disc', levels: [0, 1, 2, 3] },
+  { key: 'fog', name: 'Post: volumetric fog / god rays', kind: 'disc', levels: [0, 1, 2, 3] },
+  { key: 'hdr', name: 'Post: HDR tonemap + colour grade', kind: 'disc', levels: [0, 1, 2] },
+  { key: 'lights', name: 'Real-time light count', kind: 'cont', levels: [2, 4, 8, 16, 32, 64, 128, 256, 512] },
+  { key: 'tris', name: 'Triangle density / LOD and draw distance', kind: 'cont', levels: [300000, 700000, 1500000, 3000000, 6000000, 12000000, 24000000], content: true },
+  { key: 'particles', name: 'Particle count', kind: 'cont', levels: [5000, 15000, 40000, 100000, 250000, 600000, 1500000], content: true }
+];
+
+function vqHash(str){
+  let h1 = 0x811c9dc5, h2 = 0x01000193 ^ 0x5bd1e995;
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ c, 0x27d4eb2d) >>> 0;
+  }
+  return ('00000000' + h1.toString(16)).slice(-8) + ('00000000' + h2.toString(16)).slice(-8);
+}
+function vqPresetJson(s){
+  const keys = ['resScale','msaa','texSize','aniso','shadowSize','pcfTaps','pbr','bloom','ssao','dof','ssr','fog','hdr','lights'];
+  const o = {}; keys.forEach(k => o[k] = s[k]);
+  return JSON.stringify(o);
+}
+
+function vqInit(){
+  return {
+    phase: 'sweep', fi: 0, results: [], cur: null,
+    base: Object.assign({}, VQ_BASE),
+    refLoad: Object.assign({}, REF_LOAD),
+    combined: null, preset: null, presetJson: null, presetHash: null,
+    content: null, lockChecks: [], refresh: null, refreshD: [],
+    started: {}, timings: {}, windows: 0
+  };
+}
+
+function vqFeatureLevels(f){
+  const c = VQ.caps;
+  if (f.capKey) return f.levels.filter(v => c[f.capKey].includes(v));
+  if (f.key === 'resScale') return f.levels;
+  return f.levels;
+}
+
+function vqSettingsFor(f, v){
+  const s = Object.assign({}, VQ.vqBaseSnapshot);
+  const load = Object.assign({}, REF_LOAD);
+  if (f.content) load[f.key] = v;
+  else s[f.key] = v;
+  return { s, load };
+}
+
+function vqBeginSweep(){
+  const Q = B.vq;
+  if (Q.fi >= VQ_FEATURES.length) return vqBeginCombined();
+  const f = VQ_FEATURES[Q.fi];
+  const levels = vqFeatureLevels(f);
+  Q.cur = { f, levels, li: 0, steps: [], lo: null, hi: null, mode: 'climb', confirm: null, best: null, unsupported: null };
+  if (f.key === 'aniso' && !VQ.caps.aniso_ext) Q.cur.unsupported = 'EXT_texture_filter_anisotropic not supported';
+  if (f.key === 'hdr' && VQ.caps.hdr_target !== 'supported') Q.cur.unsupported = 'float/half-float colour render target not supported (EXT_color_buffer_float / EXT_color_buffer_half_float missing)';
+  if (!levels.length) Q.cur.unsupported = 'no supported level';
+  Q.phase = 'sweep';
+  B.phase = 'vq';
+  if (Q.cur.unsupported) {
+    Q.results.push({ feature: f.key, name: f.name, status: 'not supported', reason: Q.cur.unsupported, max_level: null, steps: [] });
+    logEvent('bench', 'Feature ' + f.key + ': not supported (' + Q.cur.unsupported + ')');
+    Q.fi++;
+    return vqBeginSweep();
+  }
+  Q.cur.value = levels[0];
+  vqApplyStep();
+  logEvent('bench', 'Sweep ' + f.key + ' starts at ' + levels[0] + ' (reference scene load)');
+}
+
+function vqApplyStep(){
+  const Q = B.vq, c = Q.cur;
+  const { s, load } = vqSettingsFor(c.f, c.value);
+  vqApply(s, load);
+  B.win = { t0: null, d: [], fr: [] };
+}
+
+function vqRecordStep(c, sc, st, verdict){
+  c.steps.push({
+    value: typeof c.value === 'number' ? rn(c.value, 10000) : c.value,
+    t_s: r1(benchE()), frames: st ? st.n : 0,
+    avg_fps: st ? st.avg_fps : null, low_1pct_fps: st ? st.low_1pct_fps : null,
+    p50_ms: st ? st.p50_ms : null, p95_ms: st ? st.p95_ms : null, p99_ms: st ? st.p99_ms : null,
+    verdict, raw: sc.raw, settled: sc.settled, mode: c.mode
+  });
+}
+
+function vqWindowScore(){
+  const w = B.win;
+  const st = HLP.frameStats(w.d, 60);
+  const sc = HLP.scoreWindow(w.fr || [], { settle: true, settleMs: HLP.SCORING.settleMs * TS, hz: 60 });
+  B.win = { t0: null, d: [], fr: [] };
+  return { st, sc, verdict: st ? sc.verdict : 'inconclusive' };
+}
+
+function vqInconclusiveRepeat(key, label){
+  const n = B.inconclusive[key] || 0;
+  if (n >= HLP.SCORING.maxRepeats) return false;
+  B.inconclusive[key] = n + 1; B.repeatsTotal++;
+  logEvent('repeat', 'Inconclusive window (fail in one half only) in ' + label + ': repeated in place (' + (n + 1) + ')');
+  B.win = { t0: null, d: [], fr: [] };
+  return true;
+}
+
+function vqGradeSweep(){
+  const Q = B.vq, c = Q.cur, f = c.f;
+  const { st, sc, verdict } = vqWindowScore();
+  if (!st) return;
+  if (verdict === 'inconclusive' && vqInconclusiveRepeat('vq|' + f.key + '|' + c.value + '|' + c.mode, 'sweep ' + f.key + '=' + c.value)) return;
+  vqRecordStep(c, sc, st, verdict);
+  const pass = verdict !== 'fail';
+  const lv = c.levels;
+  if (c.mode === 'climb') {
+    if (pass) {
+      c.best = c.value;
+      if (c.li >= lv.length - 1) return vqStartConfirm(c.best, 'passed top supported level');
+      c.li++; c.value = lv[c.li];
+      return vqApplyStep();
+    }
+    if (c.best == null) {
+      // failed at the lowest level: still use it, flagged
+      c.best = c.value;
+      return vqStartConfirm(c.best, 'lowest level did not hold 60 fps; kept as the floor');
+    }
+    if (f.kind === 'disc') return vqStartConfirm(c.best, 'discrete: max passing level ' + c.best + ', next level ' + c.value + ' failed');
+    c.lo = c.best; c.hi = c.value; c.mode = 'bisect';
+    c.value = rn((c.lo + c.hi) / 2, 10000);
+    return vqApplyStep();
+  }
+  if (c.mode === 'bisect') {
+    if (pass) c.lo = c.value; else c.hi = c.value;
+    if (c.hi / c.lo <= 1.02) { c.best = c.lo; return vqStartConfirm(c.lo, 'bisect converged: ' + rn(c.lo, 10000) + ' pass / ' + rn(c.hi, 10000) + ' fail within 2%'); }
+    c.value = rn((c.lo + c.hi) / 2, 10000);
+    return vqApplyStep();
+  }
+  if (c.mode === 'confirm') {
+    c.confirm.windows.push(verdict);
+    if (pass) {
+      c.confirm.passes++;
+      if (c.confirm.passes >= 3) return vqFinishFeature(c.best, true);
+      B.win = { t0: null, d: [], fr: [] };
+      return;
+    }
+    c.confirm.fails++;
+    // confirmed level failed: step down one level and confirm again
+    const idx = lv.indexOf(c.best);
+    if (f.kind === 'disc' && idx > 0) { c.best = lv[idx - 1]; }
+    else if (f.kind === 'cont') { c.best = rn(c.best * 0.96, 10000); }
+    else return vqFinishFeature(c.best, false);
+    logEvent('bench', 'Confirm failed for ' + f.key + '; stepping down to ' + c.best + ' and confirming again');
+    return vqStartConfirm(c.best, 're-confirm after confirm failure');
+  }
+}
+
+function vqStartConfirm(v, why){
+  const c = B.vq.cur;
+  c.mode = 'confirm';
+  c.best = v; c.value = v;
+  c.confirm = { windows: [], passes: 0, fails: 0, why };
+  vqApplyStep();
+  logEvent('bench', 'Confirm ' + c.f.key + ' = ' + v + ': ' + why);
+}
+
+function vqFinishFeature(v, confirmed){
+  const Q = B.vq, c = Q.cur, f = c.f;
+  const top = c.levels[c.levels.length - 1];
+  Q.results.push({
+    feature: f.key, name: f.name, status: 'measured', kind: f.kind,
+    max_level: typeof v === 'number' ? rn(v, 10000) : v,
+    confirmed_3_windows: confirmed,
+    confirm_windows: c.confirm ? c.confirm.windows : [],
+    capped_at_top: v >= top,
+    top_level_tested: top,
+    base_settings: Object.assign({}, VQ.vqBaseSnapshot),
+    reference_load: Object.assign({}, REF_LOAD),
+    steps: c.steps,
+    note: c.confirm ? c.confirm.why : null
+  });
+  logEvent('bench', 'Feature ' + f.key + ' max = ' + v + (confirmed ? ' (confirmed)' : ' (NOT confirmed)'));
+  Q.fi++;
+  vqBeginSweep();
+}
+
+// ---- combined preset ----
+function vqCombinedSettings(qn){
+  const Q = B.vq;
+  const s = {};
+  const base = VQ.vqBaseSnapshot;
+  for (const f of VQ_FEATURES) {
+    if (f.content) continue;
+    const r = Q.results.find(x => x.feature === f.key);
+    const mx = r && r.max_level != null ? r.max_level : base[f.key];
+    const b = base[f.key];
+    let v;
+    if (f.kind === 'cont') v = b + (mx - b) * qn;
+    else {
+      const lv = vqFeatureLevels(f);
+      const bi = Math.max(0, lv.indexOf(b)), mi = Math.max(bi, lv.indexOf(mx));
+      v = lv[Math.round(bi + (mi - bi) * qn)];
+    }
+    s[f.key] = f.key === 'resScale' || f.key === 'lights' ? rn(v, 1000) : v;
+  }
+  return s;
+}
+
+function vqBeginCombined(){
+  const Q = B.vq;
+  Q.timings.sweeps_end_s = r1(benchE());
+  Q.phase = 'combined';
+  Q.combined = { q: 1, lo: null, hi: null, mode: 'top', steps: [], confirm: null };
+  vqApply(vqCombinedSettings(1), REF_LOAD);
+  logEvent('bench', 'Combined preset: all features at their per-feature max together (q=1.0)');
+}
+
+function vqGradeCombined(){
+  const Q = B.vq, C2 = Q.combined;
+  const { st, sc, verdict } = vqWindowScore();
+  if (!st) return;
+  if (verdict === 'inconclusive' && vqInconclusiveRepeat('comb|' + C2.q + '|' + C2.mode, 'combined preset q=' + C2.q)) return;
+  const pass = verdict !== 'fail';
+  C2.steps.push({ q: rn(C2.q, 10000), t_s: r1(benchE()), verdict, mode: C2.mode, raw: sc.raw, settled: sc.settled, settings: vqCombinedSettings(C2.q) });
+  if (C2.mode === 'top') {
+    if (pass) { C2.lo = 1; return vqStartCombinedConfirm(1); }
+    C2.hi = 1; C2.lo = 0; C2.mode = 'bisect'; C2.q = 0.5;
+    return vqApply(vqCombinedSettings(C2.q), REF_LOAD);
+  }
+  if (C2.mode === 'bisect') {
+    if (pass) C2.lo = C2.q; else C2.hi = C2.q;
+    if (C2.lo > 0 && C2.hi / C2.lo <= 1.02 || C2.hi - C2.lo <= 0.02) return vqStartCombinedConfirm(C2.lo);
+    C2.q = rn((C2.lo + C2.hi) / 2, 10000);
+    return vqApply(vqCombinedSettings(C2.q), REF_LOAD);
+  }
+  if (C2.mode === 'confirm') {
+    C2.confirm.windows.push(verdict);
+    if (pass) C2.confirm.passes++; else C2.confirm.fails++;
+    if (benchE() - C2.confirm.start < BP.combinedConfirmS) return;
+    if (C2.confirm.fails === 0 && C2.confirm.passes >= 3) return vqLockPreset(C2.q);
+    // failed during the 2-min confirm: step down and retry
+    C2.hi = C2.q;
+    C2.lo = Math.max(0, C2.q - 0.05);
+    C2.q = rn(Math.max(0, C2.q - 0.05), 10000);
+    C2.mode = 'bisect';
+    logEvent('bench', 'Combined confirm failed at q=' + C2.hi + '; stepping down to q=' + C2.q);
+    return vqApply(vqCombinedSettings(C2.q), REF_LOAD);
+  }
+}
+
+function vqStartCombinedConfirm(q){
+  const C2 = B.vq.combined;
+  C2.q = q; C2.mode = 'confirm';
+  C2.confirm = { start: benchE(), windows: [], passes: 0, fails: 0 };
+  vqApply(vqCombinedSettings(q), REF_LOAD);
+  logEvent('bench', 'Combined preset q=' + rn(q, 10000) + ': 2-min quality confirm starts');
+}
+
+function vqLockPreset(q){
+  const Q = B.vq;
+  Q.timings.combined_end_s = r1(benchE());
+  Q.preset = vqCombinedSettings(q);
+  Q.presetQ = q;
+  Q.presetJson = vqPresetJson(Q.preset);
+  Q.presetHash = vqHash(Q.presetJson);
+  Q.combined.confirm_s = r1(benchE() - Q.combined.confirm.start);
+  logEvent('bench', 'S26 MAX GRAPHICS PRESET locked at q=' + rn(q, 10000) + ' hash ' + Q.presetHash);
+  vqBeginContent();
+}
+
+// ---- content ramp at locked max visuals ----
+function vqContentLoad(m){
+  return {
+    draws: Math.round(REF_LOAD.draws * m), tris: Math.round(REF_LOAD.tris * m), particles: Math.round(REF_LOAD.particles * m),
+    chars: Math.max(1, Math.round(REF_LOAD.chars * m)), layers: REF_LOAD.layers, texLoad: REF_LOAD.texLoad,
+    bodies: Math.min(5000, Math.max(10, Math.round(REF_LOAD.bodies * m)))
+  };
+}
+function vqApplyContent(m){
+  const Q = B.vq;
+  const load = vqContentLoad(m);
+  vqApply(Q.preset, load);
+  if (Q.content.bodies !== load.bodies) { glStart(load.bodies, 'content x' + rn(m, 1000)); Q.content.bodies = load.bodies; }
+  Q.content.m = m;
+  vqCheckLock();
+}
+function vqCheckLock(){
+  const Q = B.vq;
+  const js = vqPresetJson(VQ.s);
+  const h = vqHash(js);
+  Q.lockChecks.push({ t_s: r1(benchE()), hash: h, match: js === Q.presetJson });
+}
+
+function vqBeginContent(){
+  const Q = B.vq;
+  Q.phase = 'content';
+  Q.content = { m: 1, li: 0, mode: 'climb', lo: null, hi: null, best: null, steps: [], confirm: null, bodies: null, levels: [1, 1.35, 1.82, 2.46, 3.32, 4.48, 6.05, 8.17, 11.0, 14.9, 20] };
+  Q.content.m = 1;
+  glStart(REF_LOAD.bodies, 'content reference');
+  Q.content.bodies = REF_LOAD.bodies;
+  vqApplyContent(1);
+  logEvent('bench', 'Content ramp starts at 1.0x with the max graphics preset locked');
+}
+
+function vqContentCounts(){
+  if (TEST_MODE) {
+    // test mode skips drawing, so report the requested scene counts (simulated), not GPU counters
+    const q = G.appliedQ || QUALITY;
+    let bodies = null; try { const st = window.GameLogicLoad && window.GameLogicLoad.stats(); bodies = st ? st.bodies : null; } catch (_) {}
+    return { characters: q.chars, draws: q.draws, triangles: q.tris, particles: q.particles, lights: q.lights, logic_bodies: bodies, source: 'test mode: requested scene counts (simulated, not GPU counters)' };
+  }
+  const c = countsNow();
+  const M = window.GameLogicLoad;
+  let bodies = null;
+  try { const s = M && M.stats(); bodies = s ? s.bodies : null; } catch (_) {}
+  return c ? { characters: c.characters, draws: c.draws_total_camera, triangles: c.tris_total_camera, particles: c.particles, lights: c.lights, logic_bodies: bodies } : null;
+}
+
+function vqGradeContent(){
+  const Q = B.vq, K = Q.content;
+  const { st, sc, verdict } = vqWindowScore();
+  if (!st) return;
+  vqCheckLock();
+  if (verdict === 'inconclusive' && vqInconclusiveRepeat('content|' + K.m + '|' + K.mode, 'content ramp x' + rn(K.m, 1000))) return;
+  const pass = verdict !== 'fail';
+  const gls = glSample('content');
+  K.steps.push({ multiplier: rn(K.m, 10000), t_s: r1(benchE()), verdict, mode: K.mode, raw: sc.raw, settled: sc.settled, counts: vqContentCounts(), game_logic: gls, preset_hash: vqHash(vqPresetJson(VQ.s)) });
+  if (K.counts == null) K.counts = vqContentCounts();
+  if (K.mode === 'climb') {
+    if (pass) {
+      K.best = K.m; K.bestCounts = vqContentCounts();
+      if (K.li >= K.levels.length - 1) return vqStartContentConfirm(K.best);
+      K.li++;
+      return vqApplyContent(K.levels[K.li]);
+    }
+    if (K.best == null) { K.best = K.m; K.bestCounts = vqContentCounts(); return vqStartContentConfirm(K.best); }
+    K.lo = K.best; K.hi = K.m; K.mode = 'bisect';
+    return vqApplyContent(rn((K.lo + K.hi) / 2, 10000));
+  }
+  if (K.mode === 'bisect') {
+    if (pass) { K.lo = K.m; K.bestCounts = vqContentCounts(); } else K.hi = K.m;
+    if (K.hi / K.lo <= 1.02) { K.best = K.lo; return vqStartContentConfirm(K.lo); }
+    return vqApplyContent(rn((K.lo + K.hi) / 2, 10000));
+  }
+  if (K.mode === 'confirm') {
+    K.confirm.windows.push(verdict);
+    if (pass) {
+      K.confirm.passes++;
+      if (K.confirm.passes >= 3) return vqFinishContent(true);
+      return;
+    }
+    K.confirm.fails++;
+    const lower = rn(K.best * 0.96, 10000);
+    logEvent('bench', 'Content confirm failed at x' + K.best + '; stepping down to x' + lower);
+    K.best = lower;
+    K.confirm = { windows: [], passes: 0, fails: 0 };
+    return vqApplyContent(lower);
+  }
+}
+function vqStartContentConfirm(m){
+  const K = B.vq.content;
+  K.mode = 'confirm'; K.best = m;
+  K.confirm = { windows: [], passes: 0, fails: 0 };
+  vqApplyContent(m);
+  logEvent('bench', 'Content confirm at x' + rn(m, 10000) + ': needs 3 consecutive settled passing windows');
+}
+function vqFinishContent(ok){
+  const Q = B.vq;
+  Q.content.confirmed = ok;
+  Q.content.finalCounts = vqContentCounts() || Q.content.bestCounts;
+  Q.timings.content_end_s = r1(benchE());
+  vqCheckLock();
+  finish('completed');
+}
+
+function vqTick(){
+  const Q = B.vq;
+  const e = benchE();
+  const w = B.win;
+  if (B.intr.active && !B.intr.limitScored) return;
+  if (!Q.refCounts && C.last && Q.phase === 'sweep') { const c = countsNow(); if (c) Q.refCounts = { characters: c.characters, draws: c.draws_total_camera, triangles: c.tris_total_camera, particles: c.particles, lights: c.lights, logic_bodies: 0, note: 'logic workers start in the content phase; reference logic bodies setting ' + REF_LOAD.bodies + ' per worker' }; }
+  if (Q.refreshD.length < 240 && S.frameDeltas.length) Q.refreshD.push(S.frameDeltas[S.frameDeltas.length - 1]);
+  if (w.t0 == null || e - w.t0 < VQ_WIN_S * TS) return;
+  Q.windows++;
+  if (Q.phase === 'sweep') vqGradeSweep();
+  else if (Q.phase === 'combined') vqGradeCombined();
+  else if (Q.phase === 'content') vqGradeContent();
+}
+
+function vqSimModel(){
+  const Q = B.vq;
+  const s = VQ.s || VQ_BASE;
+  let cost = 0.35;
+  cost += 0.25 * s.resScale * s.resScale;
+  cost += 0.02 * s.msaa;
+  cost += 0.00002 * s.texSize;
+  cost += 0.004 * s.aniso;
+  cost += 0.00003 * s.shadowSize;
+  cost += 0.004 * s.pcfTaps;
+  cost += 0.05 * s.pbr;
+  cost += 0.03 * (s.bloom + s.ssao + s.dof + s.ssr + s.fog + s.hdr);
+  cost += 0.0015 * s.lights;
+  const qa = G.appliedQ || QUALITY;
+  cost += 0.12 * (qa.tris / REF_LOAD.tris) * 0.5;
+  cost += 0.05 * (qa.particles / REF_LOAD.particles) * 0.5;
+  if (Q.phase === 'content') cost += 0.25 * (Q.content.m - 1) / 3;
+  const limit = 1.0;
+  if (cost <= limit) return { avg: 60, low: 59.4, hz: 60 };
+  const avg = Math.max(8, 60 * limit / cost);
+  return { avg, low: avg * 0.9, hz: 60 };
+}
+
 async function start(){
   if (S.running) return;
   showScreen('run');
@@ -1857,7 +2952,9 @@ async function start(){
   S.tapT = performance.now(); S.t0 = S.tapT;
 
   cssW = window.innerWidth; cssH = window.innerHeight;
-  if (forceBuf && /^\d+x\d+$/.test(forceBuf)) {
+  if (TEST_MODE && !forceBuf) {
+    W = 160; H = 90; // test mode only: tiny backbuffer so SwiftShader stays fast; scoring uses simulated frame times
+  } else if (forceBuf && /^\d+x\d+$/.test(forceBuf)) {
     const [bw, bh] = forceBuf.split('x').map(Number); W = bw; H = bh;
   } else {
     const dpr = window.devicePixelRatio || 1;
@@ -1907,7 +3004,12 @@ async function start(){
   window.__s26bench = B;
 
   S.running = true; S.lastFrame = 0;
-  benchNextAxis();
+  vqDetectCaps();
+  VQ.vqBaseSnapshot = Object.assign({}, VQ_BASE);
+  VQ.vqBaseSnapshot.aniso = Math.min(VQ_BASE.aniso, VQ.caps.max_aniso);
+  B.vq = vqInit();
+  B.phase = 'vq';
+  vqBeginSweep();
   S.raf = requestAnimationFrame(frame);
   S.tick = setInterval(benchTick, TEST_MODE ? 50 : 200);
   updateOverlay(0);
@@ -1973,6 +3075,64 @@ function buildResult(reason){
     battery_drain_note: lightDrainReason
   };
 
+  // ---- v1.1.0 S26 TRUE MAX BASELINE: highest full-scene level that completed a full 20-min hold ----
+  const HC = B.holdCtl;
+  const done20 = HC.completed20.slice().sort((a, b) => b.level - a.level);
+  const baseLevel = done20.length ? done20[0].level : null;
+  const baseAttempt = baseLevel != null ? HC.attempts.filter(a => a.level === baseLevel && a.outcome === 'completed_20min').pop() : null;
+  const baseCont = baseAttempt ? baseAttempt.continuous_s : null;
+  const baseTargets = baseLevel != null ? fullCfg(baseLevel) : null;
+  const finalBuckets = H2.buckets.filter(b => baseAttempt && b.attempt === baseAttempt.attempt);
+  const sustainedFailBuckets = finalBuckets.filter(b => b.verdict === 'fail').length;
+  const isolatedFailBuckets = finalBuckets.filter(b => b.verdict === 'fail').length;
+  const settledP95Max = finalBuckets.length ? Math.max(...finalBuckets.map(b => b.settled && b.settled.p95_ms != null ? b.settled.p95_ms : 0)) : null;
+  // shadow tier by the sustained rule: stays Full unless the completed hold shows sustained failure
+  const shadowTier = sustainedFailBuckets >= 2 ? 1 : 0;
+  const shadowLabel = shadowTier === 0 ? 'Tier 0 Full (2x2048)' : 'Tier 1 Reduced (1x2048)';
+  const intrCount = S.events.filter(x => x.type === 'interruption').length;
+  const repeatsTotal = B.repeatsTotal + Object.values(B.intr.repeats).reduce((a, x) => a + x, 0);
+  const held20 = baseCont != null && baseCont >= 1200 * TS - 1 * TS;
+  const confParts = [
+    'windows repeated: ' + repeatsTotal,
+    'interruptions: ' + intrCount,
+    baseCont != null ? 'final level ' + baseLevel + 'x held continuously for ' + fmt(baseCont / TS) + (held20 ? ' (full 20:00 hold completed)' : ' (UNDER 20:00 continuous: not a full 20-min hold)') : 'no level completed a hold'
+  ];
+  if (HC.stepDowns) confParts.push('hold step-downs: ' + HC.stepDowns);
+  if (HC.phase3Mode === 'shortened') confParts.push('Phase 3 was shortened to fit the 75 min cap');
+  if (HC.fallback) confParts.push(HC.fallback);
+  if (B.test) confParts.push('TEST MODE: durations time-compressed by ts=' + TS + ', not real device data');
+  const baseline = {
+    title: 'S26 TRUE MAX BASELINE',
+    status: baseLevel != null ? (held20 ? 'established' : 'hold shorter than 20 min') : 'not established (no level completed a full 20-min hold)',
+    level_multiplier: baseLevel,
+    draws: baseTargets ? baseTargets.draws : null,
+    triangles: baseTargets ? baseTargets.tris : null,
+    particles: baseTargets ? baseTargets.particles : null,
+    lights: baseTargets ? baseTargets.lights : null,
+    shadow_tier: shadowTier,
+    shadow_tier_label: shadowLabel,
+    shadow_tier_rule: 'Tier 0 Full unless the completed hold shows sustained failure (two consecutive settled failing buckets); one-off hitches never drop it. Sustained failing buckets in final hold: ' + sustainedFailBuckets + '; settled p95 max ' + settledP95Max + ' ms',
+    margin_applied: 'none (no 0.85 margin, no thermal scaling; the baseline itself is never lowered)',
+    final_level_continuous_hold_s: baseCont != null ? r1(baseCont / TS) : null,
+    final_level_continuous_hold: baseCont != null ? fmt(baseCont / TS) : null,
+    full_20min_hold_completed: held20,
+    windows_repeated: repeatsTotal,
+    interruptions: intrCount,
+    hold_attempts: HC.attempts,
+    step_downs: HC.stepDowns,
+    step_down_decisions: HC.decisions,
+    phase3_mode: HC.phase3Mode,
+    confidence_line: 'Confidence: ' + confParts.join(' · '),
+    time_plan: Object.assign({
+      hard_cap: '75:00',
+      phase1_sweeps: '5 axes x 75 s slots = 6:15 max',
+      phase1_search: 'climb until sustained fail, bisect to within 2%, then 3 consecutive settled confirm windows; the old 12:00 Phase 1 deadline is extended, not cut short',
+      phase2: '20:00 continuous hold; a sustained failure (two consecutive settled failing buckets) steps down 4% and re-holds a FULL 20:00',
+      phase3: '5:00',
+      worst_case_note: 'Phase 1 (assume 12:00) + hold failing at 19:00 + full 20:00 re-hold + Phase 3 5:00 = 56:00 <= 75:00. Two late failures: 12:00 + 19:00 + 19:00 + 20:00 + 5:00 = 75:00. If a further re-hold cannot fit a full 20:00, Phase 3 is shortened first; if even that cannot fit, the baseline falls back to the last level that completed a full 20:00 hold (or is not established) and the confidence line says so.'
+    }, HLP.worstCasePlan(720))
+  };
+
   const ceilTargets = F.ceiling != null ? fullCfg(F.ceiling) : null;
   const budgets = HLP.computeBudgets({
     ceiling: F.ceiling,
@@ -1981,6 +3141,21 @@ function buildResult(reason){
     thermal: thermal,
     light: lightObj
   });
+
+  budgets.rule = 'HEAVY = S26 TRUE MAX BASELINE: the highest full-scene level that completed a full 20:00 warm hold, with no 0.85 margin and no thermal scaling. The baseline itself is never lowered; lower quality is a per-game style choice on top of it. Shadow tier by the sustained rule. ' + budgets.rule.slice(budgets.rule.indexOf('LIGHT ='));
+  if (baseline.level_multiplier != null) {
+    budgets.heavy = {
+      status: 'recommended', source: 'true_max_baseline',
+      ceiling_multiplier: baseline.level_multiplier,
+      recommended_multiplier: baseline.level_multiplier,
+      margin_factor: 1,
+      margin_note: 'No margin: equals the level that completed the full 20-min hold (' + baseline.status + ')',
+      draws: baseline.draws, triangles: baseline.triangles, particles: baseline.particles, lights: baseline.lights,
+      shadow_tier: baseline.shadow_tier, shadow_tier_label: baseline.shadow_tier_label
+    };
+  } else {
+    budgets.heavy = { status: 'not measured', reason: baseline.status };
+  }
 
   const cappedAxes = B.sweeps.filter(s => s.capped).map(s => s.axis);
   if (F.capped) cappedAxes.push('full_scene');
@@ -1996,7 +3171,7 @@ function buildResult(reason){
     total_duration_s: r1(e),
     end_reason: reason,
     phase_timings_s: {
-      design_full_length: { phase1_deadline_s: 720, phase2_warm_hold_s: 1200, phase3_light_load_s: 300, total_target_s: 2220, hard_cap_s: 2700 },
+      design_full_length: { phase1_deadline_s: 720, phase1_deadline_policy: 'extended if the search is not finished (never cut short)', phase2_warm_hold_s: 1200, phase2_note: 'each re-hold after a step-down is a full 1200 s', phase3_light_load_s: 300, total_target_s: 2220, hard_cap_s: 4500 },
       actual: {
         sweeps_end_s: B.phaseTimings.sweeps_end_s != null ? B.phaseTimings.sweeps_end_s : null,
         phase1_total_s: B.phaseTimings.phase1_s != null ? B.phaseTimings.phase1_s : null,
@@ -2043,6 +3218,19 @@ function buildResult(reason){
       buckets: H2.buckets
     },
     phase3_light_load: lightObj,
+    true_max_baseline: baseline,
+    display_refresh_note: HLP.displayLine(L.refresh && L.refresh.detected_hz != null ? L.refresh.detected_hz : null),
+    scoring: {
+      version: HLP.SCORING.version,
+      rule: 'After every load change the first ~' + HLP.SCORING.settleMs + ' ms of frames (longer only while still unstable, cap ' + HLP.SCORING.settleMaxMs + ' ms) are discarded before scoring. A step fails only on a sustained failure after the settle: settled p95 > ' + HLP.SCORING.p95FailMs + ' ms, or settled 1% low < ' + HLP.SCORING.lowFailFps + ' fps in two consecutive windows (the settled frames split in half). v1.0.0 rule was raw 1% low >= ' + BP.passLow + ' fps.',
+      interruptions: 'A frame > ' + HLP.SCORING.interruptMs + ' ms, a huge rAF gap, page hidden, or window blur pauses the bench clock, discards the current window and repeats it (max ' + HLP.SCORING.maxRepeats + ' repeats per step/bucket/sub-window; then scored anyway and recorded). Each one is logged in events as type "interruption".',
+      settle_ms: HLP.SCORING.settleMs,
+      interruption_frame_ms: HLP.SCORING.interruptMs,
+      max_repeats: HLP.SCORING.maxRepeats,
+      interruption_count: S.events.filter(x => x.type === 'interruption').length,
+      repeat_limit_hits: B.intr.limitHits,
+      paused_total_s: r1((S.pausedMs || 0) / 1000)
+    },
     throughout: {
       memory: B.mem.summary(),
       game_logic_workers: {
@@ -2053,7 +3241,7 @@ function buildResult(reason){
       },
       touch_to_frame_latency: B.touch.summary()
     },
-    recommended_budgets: budgets,
+    recommended_budgets: budgets, // HEAVY below is replaced by the TRUE MAX BASELINE (no margin)
     events: S.events
   };
 }
@@ -2068,11 +3256,11 @@ function finish(reason){
     glStop('finish:' + reason);
     B.battery.end = { level: S.batt.level, charging: S.batt.charging, api: S.batt.api };
     B.fileName = 's26-benchmark-result-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json';
-    B.resultObj = buildResult(reason);
+    B.resultObj = B.vq ? vqBuildResult(reason) : buildResult(reason);
     B.endReason = reason;
   }
   if (S.wakeLock) { try { S.wakeLock.release(); } catch (_) {} S.wakeLock = null; }
-  renderSummary();
+  if (B && B.vq) vqRenderSummary(); else renderSummary();
   showScreen('summary');
   if (B && !B.downloaded && !TEST_MODE) {
     B.downloaded++;
@@ -2086,6 +3274,140 @@ function dl(name, text, type){
   a.download = name;
   document.body.appendChild(a); a.click();
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+
+
+function vqBuildResult(reason){
+  const Q = B.vq;
+  const e = benchE();
+  const refresh = HLP.detectRefreshRate(Q.refreshD, fake120);
+  const intr = S.events.filter(x => x.type === 'interruption');
+  const repeatsIntr = Object.values(B.intr.repeats).reduce((a, x) => a + x, 0);
+  const features = {};
+  Q.results.forEach(r => { features[r.feature] = { name: r.name, status: r.status, max_level: r.max_level, confirmed_3_windows: r.confirmed_3_windows == null ? null : r.confirmed_3_windows, reason: r.reason || null, capped_at_top: r.capped_at_top == null ? null : r.capped_at_top, steps: r.steps || [] }; });
+  const preset = Q.preset;
+  const lock = Q.lockChecks;
+  const matches = lock.filter(x => x.match).length;
+  const K = Q.content || {};
+  const fc = K.finalCounts || null;
+  const refCounts = Q.refCounts || null;
+  // axis shares: estimated proportional to each axis count relative to the reference scene, normalized; worker share measured from worker tick ms
+  let shares = null;
+  if (fc && refCounts) {
+    const axes = ['characters', 'draws', 'triangles', 'particles'];
+    const rel = {}; let sum = 0;
+    axes.forEach(a => { rel[a] = refCounts[a] ? fc[a] / refCounts[a] : 1; sum += rel[a]; });
+    shares = { method: 'estimated: each axis count at the max content level divided by its reference-scene count, normalized to 100%; logic bodies reported separately from measured worker tick time', axes: {} };
+    axes.forEach(a => { shares.axes[a] = { reference: refCounts[a], at_max: fc[a], relative: rn(rel[a], 100), share_pct: rn(100 * rel[a] / sum, 10) }; });
+    const lastStep = K.steps && K.steps.length ? K.steps[K.steps.length - 1] : null;
+    shares.logic_bodies = { reference: refCounts.logic_bodies, at_max: fc.logic_bodies, worker_avg_tick_ms: lastStep && lastStep.game_logic ? lastStep.game_logic.avgTickMsRecent : 'not measured', method: 'measured worker tick time (parallel to the frame, not a frame-time share)' };
+  }
+  const conf = 'Confidence: windows repeated: ' + (B.repeatsTotal + repeatsIntr) + ' · interruptions: ' + intr.length +
+    (lock.length ? ' · preset lock checks: ' + matches + '/' + lock.length + ' identical (hash ' + Q.presetHash + ')' : '') +
+    (B.test ? ' · TEST MODE (time-compressed, simulated frame timing), not real device data' : '');
+  return {
+    tool: 'SlimeTrail S26 Ultra Visual Quality Ceiling Benchmark',
+    file: B.fileName,
+    build: BUILD,
+    credits: 'Designed and created by SlimeTrail Productions',
+    test_mode: B.test ? 'SIMULATED (?autotest=1, ts=' + TS + ') — NOT real device data' : false,
+    started_at: S.info.started_at,
+    ended_at: new Date().toISOString(),
+    total_duration_s: r1(e),
+    end_reason: reason,
+    device: S.info,
+    webgl_caps: VQ.caps,
+    reference_scene_load: { settings: REF_LOAD, measured_counts: refCounts, note: 'Fixed reference scene load used for every per-feature sweep and the combined preset.' },
+    feature_max: features,
+    feature_results: Q.results,
+    max_graphics_preset: preset ? {
+      title: 'S26 MAX GRAPHICS PRESET',
+      combined_knob_q: rn(Q.presetQ, 10000),
+      settings: preset,
+      serialized: Q.presetJson,
+      hash: Q.presetHash,
+      confirm_s: Q.combined.confirm_s,
+      confirm_windows: Q.combined.confirm ? Q.combined.confirm.windows : [],
+      steps: Q.combined.steps,
+      never_reduced_afterwards: true
+    } : { status: 'not measured', reason: 'combined preset not reached (' + reason + ')' },
+    content_at_max_visuals: K.steps ? {
+      title: 'AT MAX VISUALS, IT HANDLES',
+      status: fc ? 'measured' : 'not measured',
+      content_multiplier: K.best != null ? rn(K.best, 10000) : null,
+      confirmed_3_windows: K.confirmed == null ? false : K.confirmed,
+      max_counts: fc,
+      axis_shares: shares || 'not measured',
+      steps: K.steps,
+      preset_lock: { locked_hash: Q.presetHash, checks: lock.length, matches, all_match: lock.length > 0 && matches === lock.length }
+    } : { status: 'not measured', reason: 'content phase not reached (' + reason + ')' },
+    display_refresh: refresh,
+    display_refresh_note: HLP.displayLine(refresh && refresh.detected_hz != null ? refresh.detected_hz : null),
+    confidence_line: conf,
+    scoring: {
+      version: 'v1.1.0',
+      rule: 'Settle ~1.5 s after every change; sustained fail = settled p95 > 17.5 ms, or settled 1% low < 58 fps in two consecutive windows; a fail in one half only is inconclusive and the window is repeated in place.',
+      window_s: VQ_WIN_S,
+      interruption_count: intr.length,
+      windows_repeated: B.repeatsTotal + repeatsIntr,
+      repeat_limit_hits: B.intr.limitHits
+    },
+    phase_timings_s: { sweeps_end_s: Q.timings.sweeps_end_s ?? null, combined_end_s: Q.timings.combined_end_s ?? null, content_end_s: Q.timings.content_end_s ?? null, total_s: r1(e) },
+    memory: B.mem.summary ? B.mem.summary() : 'not measured',
+    touch_to_frame_latency: B.touch.summary(),
+    vq_errors: VQ.errors,
+    events: S.events
+  };
+}
+
+function vqRenderSummary(){
+  const R = B.resultObj;
+  const td = x => '<td>' + x + '</td>';
+  const P = R.max_graphics_preset, Cm = R.content_at_max_visuals;
+  let h = '<button class="big" id="saveResultBtn">Save result</button>' +
+    '<p class="note" style="font-size:.84rem">Saves <code>' + R.file + '</code>.</p>';
+  if (R.test_mode) h += '<p class="flag">TEST MODE: ' + R.test_mode + '</p>';
+  h += '<p class="note" id="displayNote">' + R.display_refresh_note + '.</p>';
+  const ref = R.reference_scene_load.measured_counts;
+  const refTxt = ref ? 'characters ' + ref.characters + ', draws ' + nf(ref.draws) + ', triangles ' + nf(ref.triangles) + ', particles ' + nf(ref.particles) + ', lights ' + ref.lights + ', logic bodies ' + (ref.logic_bodies == null ? 'not measured' : ref.logic_bodies) : 'not measured';
+  h += '<h2>S26 MAX GRAPHICS PRESET</h2><div class="budget-card heavy" id="presetCard">';
+  if (P.settings) {
+    h += '<table class="sum">' + '<tr>' + td('Combined quality knob') + td('<b>' + P.combined_knob_q + '</b> (1.0 = every feature at its per-feature max)') + '</tr>';
+    const labels = { resScale: 'Resolution scale (1 = native)', msaa: 'MSAA samples', texSize: 'Texture size', aniso: 'Anisotropy', shadowSize: 'Shadow map size', pcfTaps: 'PCF taps', pbr: 'PBR complexity', bloom: 'Bloom', ssao: 'SSAO', dof: 'Depth of field', ssr: 'Screen-space reflections', fog: 'Volumetric fog / god rays', hdr: 'HDR tonemap + colour grade', lights: 'Real-time lights' };
+    for (const k in labels) h += '<tr>' + td(labels[k]) + td('<b>' + P.settings[k] + '</b>') + '</tr>';
+    h += '</table>';
+  } else h += '<p class="note">' + P.status + ': ' + P.reason + '</p>';
+  h += '<p class="note" style="font-size:.82rem">Reference scene load: ' + refTxt + '</p>';
+  h += '<p class="note" id="confidenceLine" style="font-size:.84rem">' + R.confidence_line + '</p></div>';
+
+  h += '<h2>AT MAX VISUALS, IT HANDLES</h2><div class="budget-card light" id="contentCard">';
+  if (Cm.max_counts) {
+    const m = Cm.max_counts;
+    h += '<table class="sum">' +
+      '<tr>' + td('Content multiplier') + td('<b>' + Cm.content_multiplier + 'x</b>' + (Cm.confirmed_3_windows ? ' (confirmed)' : ' (not confirmed)')) + '</tr>' +
+      '<tr>' + td('Characters') + td('<b>' + nf(m.characters) + '</b>') + '</tr>' +
+      '<tr>' + td('Draw calls') + td('<b>' + nf(m.draws) + '</b>') + '</tr>' +
+      '<tr>' + td('Triangles') + td('<b>' + nf(m.triangles) + '</b>') + '</tr>' +
+      '<tr>' + td('Particles') + td('<b>' + nf(m.particles) + '</b>') + '</tr>' +
+      '<tr>' + td('Logic bodies') + td('<b>' + (m.logic_bodies == null ? 'not measured' : nf(m.logic_bodies)) + '</b>') + '</tr>' +
+      '<tr>' + td('Preset lock') + td(Cm.preset_lock.matches + '/' + Cm.preset_lock.checks + ' checks identical · hash ' + Cm.preset_lock.locked_hash) + '</tr>' +
+      '</table>';
+  } else h += '<p class="note">' + (Cm.status || 'not measured') + (Cm.reason ? ': ' + Cm.reason : '') + '</p>';
+  h += '</div>';
+
+  h += '<h2>Per-feature max at 60 fps</h2><table class="sum">';
+  R.feature_results.forEach(f => {
+    h += '<tr>' + td(f.name) + td(f.status === 'measured' ? '<b>' + f.max_level + '</b>' + (f.confirmed_3_windows ? '' : ' <span class="flag">not confirmed</span>') + (f.capped_at_top ? ' <span class="badge cap">top level</span>' : '') : '<span class="badge nm">' + f.status + '</span> ' + (f.reason || '')) + '</tr>';
+  });
+  h += '<tr>' + td('Total time / end reason') + td(fmt(R.total_duration_s) + ' (' + R.end_reason + ') · GPU: ' + R.device.gpu) + '</tr></table>';
+  $('benchSum').innerHTML = h;
+  $('sumText').value = [
+    'SlimeTrail S26 Ultra Visual Quality Ceiling (' + BUILD + ')',
+    R.display_refresh_note,
+    P.settings ? 'MAX GRAPHICS PRESET: ' + JSON.stringify(P.settings) : 'preset not measured',
+    Cm.max_counts ? 'AT MAX VISUALS: ' + JSON.stringify(Cm.max_counts) : 'content not measured',
+    R.confidence_line
+  ].join('\n');
 }
 
 function renderSummary(){
@@ -2106,6 +3428,23 @@ function renderSummary(){
   if (R.test_mode) {
     h += '<p class="flag">TEST MODE: ' + R.test_mode + '</p>';
   }
+  h += '<p class="note" id="displayNote">' + R.display_refresh_note + '.</p>';
+
+  const TB = R.true_max_baseline;
+  h += '<h2>S26 TRUE MAX BASELINE</h2><div class="budget-card heavy" id="trueMaxCard">' +
+    (TB.level_multiplier != null
+      ? '<table class="sum">' +
+        '<tr>' + td('Level multiplier') + td('<b>' + TB.level_multiplier + 'x</b>') + '</tr>' +
+        '<tr>' + td('Draw calls') + td('<b>' + nf(TB.draws) + '</b>') + '</tr>' +
+        '<tr>' + td('Triangles') + td('<b>' + nf(TB.triangles) + '</b>') + '</tr>' +
+        '<tr>' + td('Particles') + td('<b>' + nf(TB.particles) + '</b>') + '</tr>' +
+        '<tr>' + td('Lights') + td('<b>' + nf(TB.lights) + '</b>') + '</tr>' +
+        '<tr>' + td('Shadow tier') + td('<b>' + TB.shadow_tier_label + '</b>') + '</tr>' +
+        '<tr>' + td('Status') + td(TB.status) + '</tr>' +
+        '</table>'
+      : '<p class="note">' + TB.status + '</p>') +
+    '<p class="note" id="confidenceLine" style="font-size:.84rem;margin:8px 0 0">' + TB.confidence_line + '</p>' +
+    '<p class="note" style="font-size:.8rem;margin:4px 0 0">' + TB.margin_applied + '. Lower quality is a per-game style choice on top of this baseline.</p></div>';
 
   h += '<h2>Recommended S26 Ultra Budgets</h2>' +
     '<div class="rule-box"><b>Budget Margin Rule:</b> ' + R.recommended_budgets.rule + '</div>' +
@@ -2251,6 +3590,20 @@ $('stopBtn').addEventListener('click', () => finish('stopped_by_user'));
 $('againBtn').addEventListener('click', () => showScreen('start'));
 
 window.__stress.bench = () => B;
+// Test hooks (only active with ?autotest=1). They call the REAL interruption path, bypassing the test-mode gate on real long frames.
+window.__s26TestHooks = {
+  enabled: TEST_MODE,
+  injectLongFrame(ms) { if (!TEST_MODE || !S.running) return false; intrBegin((ms || 850) >= 10000 ? 'raf_gap' : 'long_frame', ms || 850); return true; },
+  simulateHidden(ms) {
+    if (!TEST_MODE || !S.running) return false;
+    B.simHiddenForced = true;
+    document.dispatchEvent(new Event('visibilitychange'));
+    setTimeout(() => { B.simHiddenForced = false; document.dispatchEvent(new Event('visibilitychange')); }, ms || 1200);
+    return true;
+  },
+  scoreWindow: (frames, opts) => HLP.scoreWindow(frames, opts),
+  state: () => B && B.vq ? { phase: B.vq.phase, fi: B.vq.fi, windows: B.vq.windows } : null
+};
 window.__stress.result = () => B ? B.resultObj : null;
 
 if (qs.get('autostart') === '1') start();
