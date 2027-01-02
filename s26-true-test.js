@@ -23,15 +23,19 @@
   const FORCE_FAIL_AXIS = QUICK_MODE ? (qs.get('forcefail') || null) : null;
   const PASS_LOOPS = QUICK_MODE && qs.get('passloops') === '1';
   const QUICK_STEP_CAP = FORCE_FAIL_AXIS ? 14 : 3;
+  // Quick-only: bridgetimeout=1 forces the bridge loop to time out.
+  const FORCE_BRIDGE_TIMEOUT = QUICK_MODE && qs.get('bridgetimeout') === '1';
 
   // ==========================================================================
   // CENTRALIZED CONFIG BLOCK (all thresholds & constants in one place)
   // ==========================================================================
   const CONFIG = {
-    BUILD_ID: 's26-true-test-v0.9.2',
+    BUILD_ID: 's26-true-test-v0.9.3',
     SPEC_SHA256: '088c05218d99f0267e72730bbdac21915bd53328b14ccb9393e41c1dbb220d51',
     CREDITS: 'Designed and created by SlimeTrail Productions',
     BRIDGE_PRESET_HASH: 'a9aefc18fc714399',
+    BRIDGE_MIN_INTERVALS: 120,
+    BRIDGE_TIMEOUT_MS: 30000,
     KEEP120: 'off', // Fixed off per Section 4; logged in every run & sitting, checked on resume
 
     // Floor: S26 Max Graphics Preset (M-315946)
@@ -473,17 +477,55 @@
         req.onerror = () => reject(req.error);
       });
     },
-    async clearAll() {
+    async getAllSaved() {
       const db = await this.open();
       return new Promise((resolve, reject) => {
-        const tx = db.transaction(['records', 'checkpoints'], 'readwrite');
-        tx.objectStore('records').clear();
-        tx.objectStore('checkpoints').clear();
-        tx.oncomplete = () => resolve();
+        const tx = db.transaction(['records', 'checkpoints'], 'readonly');
+        const r = tx.objectStore('records').getAll();
+        const c = tx.objectStore('checkpoints').getAll();
+        tx.oncomplete = () => resolve({ records: r.result || [], checkpoints: c.result || [] });
         tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error || new Error('Reading saved results was aborted'));
+      });
+    },
+    async clearAll(approval) {
+      if (!approval || !discardApprovals.has(approval)) {
+        throw new Error('Refusing to delete saved results without explicit Discard confirmation');
+      }
+      discardApprovals.delete(approval);
+      const db = await this.open();
+      return new Promise((resolve, reject) => {
+        let failure = null;
+        const tx = db.transaction(['records', 'checkpoints'], 'readwrite');
+        const r = tx.objectStore('records').getAll();
+        const c = tx.objectStore('checkpoints').getAll();
+        let done = 0;
+        const check = () => {
+          if (++done !== 2) return;
+          const saved = { records: r.result || [], checkpoints: c.result || [] };
+          if (savedSignature(saved) !== approval.signature) {
+            failure = new Error('Saved results changed while the dialog was open. Nothing was deleted.');
+            tx.abort();
+            return;
+          }
+          tx.objectStore('records').clear();
+          tx.objectStore('checkpoints').clear();
+        };
+        r.onsuccess = check;
+        c.onsuccess = check;
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(failure || tx.error);
+        tx.onabort = () => reject(failure || tx.error || new Error('Deleting saved results was aborted'));
       });
     }
   };
+  const discardApprovals = new WeakSet();
+  function savedSignature(saved) {
+    return JSON.stringify({
+      records: saved.records.map((r) => [r.id, r.record_hash]),
+      checkpoints: saved.checkpoints.map((c) => [c.key, c.campaign_id, c.saved_at, c.status, c.last_record_hash])
+    });
+  }
 
 
   // ==========================================================================
@@ -671,6 +713,27 @@
           }
         }
 
+        // PBR 3: four additional material samples, microfacet highlights and clear-coat Fresnel
+        if (uPbrLevel >= 3) {
+          vec3 d1 = texture(uAlbedo, uv * 3.0 + vec2(0.013, 0.0)).rgb;
+          vec3 d2 = texture(uAlbedo, uv * 3.0 - vec2(0.0, 0.013)).rgb;
+          vec3 d3 = texture(uAlbedo, uv * 7.0).rgb;
+          vec3 d4 = texture(uAlbedo, uv * 7.0 + vec2(0.021, 0.017)).rgb;
+          vec3 detailN = normalize(N + vec3(d1.r - d2.r, d3.g - d4.g, d2.b - d3.b) * 1.8);
+          float ndv = max(dot(detailN, V), 0.0);
+          float ndh = max(dot(detailN, H), 0.0);
+          float alpha = rough * rough;
+          float a2 = alpha * alpha;
+          float den = ndh * ndh * (a2 - 1.0) + 1.0;
+          float ggx = min(a2 / (3.14159265 * den * den + 0.0001), 8.0);
+          float fres = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
+          vec3 reflected = reflect(-V, detailN);
+          vec3 env = mix(vec3(0.20, 0.16, 0.12), vec3(0.55, 0.68, 0.82), clamp(reflected.y * 0.5 + 0.5, 0.0, 1.0));
+          col = col * (0.88 + 0.12 * (d3.r + d4.g));
+          col += vec3(1.0, 0.83, 0.60) * ggx * ndl * sh * 0.20;
+          col += (env * base * 0.55 + env * fres * 0.32);
+        }
+
         // Distance & volumetric-style fog
         float dist = length(uCamPos - vWorld);
         float fogF = 1.0 - exp(-dist * uFogDensity);
@@ -726,10 +789,44 @@
         vUv = p * 0.5 + 0.5;
         gl_Position = vec4(p, 0.0, 1.0);
       }`,
+    bloomBrightFS: `#version 300 es
+      precision highp float;
+      in vec2 vUv;
+      uniform sampler2D uSource;
+      uniform vec2 uTexel;
+      out vec4 fragColor;
+      void main() {
+        vec3 c = texture(uSource, vUv + uTexel * vec2(-0.75, -0.75)).rgb
+               + texture(uSource, vUv + uTexel * vec2( 0.75, -0.75)).rgb
+               + texture(uSource, vUv + uTexel * vec2(-0.75,  0.75)).rgb
+               + texture(uSource, vUv + uTexel * vec2( 0.75,  0.75)).rgb;
+        c *= 0.25;
+        float peak = max(c.r, max(c.g, c.b));
+        float weight = smoothstep(0.38, 0.95, peak);
+        fragColor = vec4(clamp(c * weight, 0.0, 1.0), 1.0);
+      }`,
+    bloomBlurFS: `#version 300 es
+      precision highp float;
+      in vec2 vUv;
+      uniform sampler2D uSource;
+      uniform vec2 uDirection;
+      out vec4 fragColor;
+      void main() {
+        vec3 sum = vec3(0.0);
+        float total = 0.0;
+        for (int i = -6; i <= 6; i++) {
+          float x = float(i);
+          float w = exp(-0.5 * x * x / 9.0);
+          sum += texture(uSource, vUv + uDirection * x).rgb * w;
+          total += w;
+        }
+        fragColor = vec4(clamp(sum / total, 0.0, 1.0), 1.0);
+      }`,
     postFS: `#version 300 es
       precision highp float;
       in vec2 vUv;
       uniform sampler2D uColorTex;
+      uniform sampler2D uBloomTex;
       uniform vec2 uTexel;
       uniform int uBloom;
       uniform int uSsao;
@@ -740,52 +837,116 @@
       out vec4 fragColor;
       void main() {
         vec3 col = texture(uColorTex, vUv).rgb;
-        // Bloom taps
+        // Bloom: the bright pass and normalized separable blur ran before this composite.
         if (uBloom > 0) {
-          vec3 b = vec3(0.0);
-          float r = float(uBloom) * 1.5;
-          b += max(texture(uColorTex, vUv + uTexel * vec2( r,  0.0)).rgb - 0.7, 0.0);
-          b += max(texture(uColorTex, vUv + uTexel * vec2(-r,  0.0)).rgb - 0.7, 0.0);
-          b += max(texture(uColorTex, vUv + uTexel * vec2( 0.0,  r)).rgb - 0.7, 0.0);
-          b += max(texture(uColorTex, vUv + uTexel * vec2( 0.0, -r)).rgb - 0.7, 0.0);
-          if (uBloom >= 3) {
-            b += max(texture(uColorTex, vUv + uTexel * vec2( r,  r)).rgb - 0.7, 0.0);
-            b += max(texture(uColorTex, vUv + uTexel * vec2(-r, -r)).rgb - 0.7, 0.0);
-          }
-          col += b * 0.14;
+          vec3 b = texture(uBloomTex, vUv).rgb;
+          float strength = uBloom == 1 ? 0.35 : (uBloom == 2 ? 0.65 : 0.95);
+          vec3 glow = clamp(b * strength, vec3(0.0), vec3(1.0));
+          col = col + glow * (vec3(1.0) - clamp(col, 0.0, 1.0));
         }
         // Screen-space AO approximation
         if (uSsao > 0) {
           float lum = dot(col, vec3(0.299, 0.587, 0.114));
           float avg = 0.0;
-          int taps = uSsao >= 3 ? 6 : (uSsao == 2 ? 4 : 2);
-          for (int i = 0; i < 6; i++) {
+          int taps = uSsao >= 3 ? 16 : (uSsao == 2 ? 8 : 2);
+          float occlusion = 0.0;
+          for (int i = 0; i < 16; i++) {
             if (i >= taps) break;
             float ang = float(i) * 1.0471975;
-            vec2 off = vec2(cos(ang), sin(ang)) * uTexel * (3.0 * float(uSsao));
-            avg += dot(texture(uColorTex, vUv + off).rgb, vec3(0.299, 0.587, 0.114));
+            float radius = 3.0 * float(uSsao);
+            if (uSsao >= 2) {
+              ang = float(i) * 2.39996323;
+              radius = (6.0 + 6.0 * float(uSsao)) * sqrt((float(i) + 0.5) / float(taps));
+            }
+            vec2 off = vec2(cos(ang), sin(ang)) * uTexel * radius;
+            float sampleLum = dot(texture(uColorTex, vUv + off).rgb, vec3(0.299, 0.587, 0.114));
+            avg += sampleLum;
+            occlusion += clamp((sampleLum - lum) * 2.5, 0.0, 1.0);
           }
           avg /= float(taps);
           float occ = clamp(1.0 - max(avg - lum, 0.0) * 0.5, 0.72, 1.0);
+          if (uSsao >= 2) {
+            float strength = uSsao == 2 ? 0.65 : 1.05;
+            occ *= clamp(1.0 - (occlusion / float(taps)) * strength - 0.06 * float(uSsao - 1), 0.35, 1.0);
+          }
           col *= occ;
         }
-        // DOF & SSR lightweight passes
-        if (uDof > 0) {
+        // DOF & SSR
+        if (uDof == 1) {
           float edge = length(vUv - 0.5);
           if (edge > 0.35) {
             vec3 blur = 0.5 * (texture(uColorTex, vUv + uTexel * 2.0).rgb + texture(uColorTex, vUv - uTexel * 2.0).rgb);
             col = mix(col, blur, clamp((edge - 0.35) * 0.4 * float(uDof), 0.0, 0.4));
           }
+        } else if (uDof >= 2) {
+          float edge = length(vUv - 0.5);
+          if (edge > 0.20) {
+            vec3 blur = texture(uColorTex, vUv).rgb;
+            float amount = clamp((edge - 0.20) * 3.0, 0.0, 1.0);
+            for (int i = 0; i < 11; i++) {
+              float ang = float(i) * 2.39996323;
+              float r = sqrt((float(i) + 0.5) / 11.0) * 16.0 * max(amount, 0.25);
+              blur += texture(uColorTex, vUv + vec2(cos(ang), sin(ang)) * uTexel * r).rgb;
+            }
+            blur /= 12.0;
+            col = mix(col, blur, 0.25 + 0.65 * amount);
+          }
         }
-        if (uSsr > 0 && vUv.y < 0.38) {
+        if (uSsr == 1 && vUv.y < 0.38) {
           vec3 refl = texture(uColorTex, vec2(vUv.x, clamp(0.76 - vUv.y, 0.0, 1.0))).rgb;
           col = mix(col, refl, 0.12 * float(uSsr));
+        } else if (uSsr >= 2 && vUv.y < 0.52) {
+          int taps = uSsr >= 3 ? 12 : 6;
+          vec3 refl = vec3(0.0);
+          float total = 0.0;
+          for (int i = 0; i < 12; i++) {
+            if (i >= taps) break;
+            float fi = float(i) / float(taps);
+            float ripple = sin(vUv.y * 95.0 + float(i) * 1.7) * 0.003;
+            vec2 ruv = vec2(
+              clamp(vUv.x + ripple + (fi - 0.5) * 0.025, 0.0, 1.0),
+              clamp(1.04 - vUv.y - fi * 0.16, 0.0, 1.0));
+            float w = 1.0 - 0.5 * fi;
+            refl += texture(uColorTex, ruv).rgb * w;
+            total += w;
+          }
+          refl /= total;
+          float fade = 1.0 - smoothstep(0.30, 0.52, vUv.y);
+          float amount = (uSsr == 2 ? 0.32 : 0.52) * fade;
+          col = mix(col, refl, amount);
         }
         if (uFog >= 2) {
-          col = mix(col, vec3(0.32, 0.40, 0.50), 0.05 * float(uFog - 1));
+          int taps = uFog >= 3 ? 10 : 5;
+          float scattered = 0.0;
+          for (int i = 0; i < 10; i++) {
+            if (i >= taps) break;
+            float layer = (float(i) + 1.0) / float(taps);
+            vec2 p = vec2(vUv.x * (3.0 + layer * 4.0) + layer * 1.7, vUv.y * (2.0 + layer * 3.0) - layer);
+            float wave = 0.5 + 0.5 * sin(p.x * 2.1 + sin(p.y * 3.3) + cos(p.x * 1.3 - p.y * 2.0));
+            vec3 neighbor = texture(uColorTex, clamp(vUv + vec2(0.0, layer * 0.035), 0.0, 1.0)).rgb;
+            scattered += 0.65 * wave + 0.35 * dot(neighbor, vec3(0.299, 0.587, 0.114));
+          }
+          scattered /= float(taps);
+          float height = 1.0 - 0.45 * vUv.y;
+          float density = (uFog == 2 ? 0.18 : 0.34) * height * (0.55 + 0.9 * scattered);
+          col = mix(col, vec3(0.32, 0.40, 0.50), clamp(density, 0.0, 0.55));
         }
-        // HDR ACES-like tonemap
-        if (uHdr > 0) {
+        // HDR 2: local highlight adaptation using eight neighboring samples, then a wider shoulder
+        if (uHdr >= 2) {
+          float localLum = 0.0;
+          for (int i = 0; i < 8; i++) {
+            float ang = float(i) * 0.78539816;
+            vec3 c = texture(uColorTex, vUv + vec2(cos(ang), sin(ang)) * uTexel * 8.0).rgb;
+            localLum += dot(c, vec3(0.299, 0.587, 0.114));
+          }
+          localLum /= 8.0;
+          float exposure = 1.22 / (1.0 + 0.30 * localLum);
+          vec3 x = max(col * vec3(exposure * 1.03, exposure, exposure * 0.97), vec3(0.0));
+          col = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
+          float l = dot(col, vec3(0.299, 0.587, 0.114));
+          col = clamp(mix(vec3(l), col, 1.18), 0.0, 1.0);
+        } else if (uHdr > 0) {
+          // HDR ACES-like tonemap
           col = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
         }
         fragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
@@ -866,6 +1027,10 @@
       this.progs.shadow = this.compileProgram(SHADERS.shadowVS, SHADERS.shadowFS);
       this.progs.particle = this.compileProgram(SHADERS.particleVS, SHADERS.particleFS);
       this.progs.post = this.compileProgram(SHADERS.postVS, SHADERS.postFS);
+      this.progs.bloomBright = this.compileProgram(SHADERS.postVS, SHADERS.bloomBrightFS);
+      this.progs.bloomBlur = this.compileProgram(SHADERS.postVS, SHADERS.bloomBlurFS);
+      this.bloomFbo = null;
+      this.pendingTimerQueries = [];
       this.progs.probe = this.compileProgram(SHADERS.postVS, SHADERS.probeFS);
 
       this.buildBaseMesh();
@@ -1260,26 +1425,119 @@
       gl.clear(gl.COLOR_BUFFER_BIT);
     }
 
+    ensureBloomFBOs() {
+      const gl = this.gl;
+      const w = Math.max(1, Math.ceil(this.fbo.w / 2));
+      const h = Math.max(1, Math.ceil(this.fbo.h / 2));
+      if (this.bloomFbo && this.bloomFbo.w === w && this.bloomFbo.h === h) return;
+      if (this.bloomFbo) {
+        for (const t of this.bloomFbo.targets) {
+          gl.deleteFramebuffer(t.fbo);
+          gl.deleteTexture(t.tex);
+        }
+      }
+      const targets = [];
+      for (let i = 0; i < 2; i++) {
+        const fbo = gl.createFramebuffer();
+        const tex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+        if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+          throw new Error('Bloom framebuffer is incomplete');
+        }
+        targets.push({ fbo, tex });
+      }
+      this.bloomFbo = { w, h, targets };
+    }
+
+    renderBloom(level) {
+      const gl = this.gl;
+      this.lastBloomWork = { level, iterations: 0, passes: 0, width: 0, height: 0, texture_taps_per_bloom_pixel: 0 };
+      if (level <= 0) return;
+      gl.activeTexture(gl.TEXTURE1);
+      this.ensureBloomFBOs();
+      const B = this.bloomFbo;
+      gl.disable(gl.DEPTH_TEST);
+      gl.disable(gl.BLEND);
+      gl.bindVertexArray(null);
+      gl.viewport(0, 0, B.w, B.h);
+
+      const bright = this.progs.bloomBright;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, B.targets[0].fbo);
+      gl.useProgram(bright);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.fbo.colorTex);
+      gl.uniform1i(gl.getUniformLocation(bright, 'uSource'), 0);
+      gl.uniform2f(gl.getUniformLocation(bright, 'uTexel'), 1 / this.fbo.w, 1 / this.fbo.h);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      const blur = this.progs.bloomBlur;
+      gl.useProgram(blur);
+      gl.uniform1i(gl.getUniformLocation(blur, 'uSource'), 0);
+      const dir = gl.getUniformLocation(blur, 'uDirection');
+      const iterations = Math.min(3, Math.max(0, Math.floor(level)));
+      for (let i = 0; i < iterations; i++) {
+        const spread = 1.0 + i * 0.75;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, B.targets[1].fbo);
+        gl.bindTexture(gl.TEXTURE_2D, B.targets[0].tex);
+        gl.uniform2f(dir, spread / B.w, 0);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+        gl.bindFramebuffer(gl.FRAMEBUFFER, B.targets[0].fbo);
+        gl.bindTexture(gl.TEXTURE_2D, B.targets[1].tex);
+        gl.uniform2f(dir, 0, spread / B.h);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+      }
+      this.lastBloomWork = {
+        level, iterations, passes: 1 + iterations * 2,
+        width: B.w, height: B.h,
+        texture_taps_per_bloom_pixel: 4 + iterations * 26
+      };
+    }
+
+    harvestTimerQueries() {
+      const gl = this.gl;
+      if (!gl || !this.extTimer || this.contextLost) return;
+      if (!this.bloomCollected) this.bloomCollected = [];
+      while (this.pendingTimerQueries.length) {
+        const item = this.pendingTimerQueries[0];
+        const last = item.parts[item.parts.length - 1].q;
+        const avail = gl.getQueryParameter(last, gl.QUERY_RESULT_AVAILABLE);
+        const disjoint = gl.getParameter(this.extTimer.GPU_DISJOINT_EXT);
+        if (!avail) break;
+        this.pendingTimerQueries.shift();
+        let total = 0;
+        let bloom = 0;
+        for (const part of item.parts) {
+          if (!disjoint) {
+            const ms = gl.getQueryParameter(part.q, gl.QUERY_RESULT) / 1e6;
+            total += ms;
+            if (part.bloom) bloom += ms;
+          }
+          gl.deleteQuery(part.q);
+        }
+        if (!disjoint && item.generation === (this.bloomGeneration || 0)) {
+          this.bloomCollected.push({ level: item.level, ms: item.level > 0 ? bloom : 0 });
+        }
+        if (!disjoint) {
+          this.gpuTimeSamplesMs.push(total);
+          if (this.gpuTimeSamplesMs.length > 600) this.gpuTimeSamplesMs.shift();
+        }
+      }
+    }
+
     renderSceneFrame(sceneId, S, tSec, hudInfo) {
       const gl = this.gl;
       if (!gl || this.contextLost) return null;
 
       // Harvest any completed async GPU timer queries (no stall)
-      if (this.extTimer && this.pendingTimerQueries.length) {
-        while (this.pendingTimerQueries.length) {
-          const q = this.pendingTimerQueries[0];
-          const avail = gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE);
-          const disjoint = gl.getParameter(this.extTimer.GPU_DISJOINT_EXT);
-          if (!avail) break;
-          this.pendingTimerQueries.shift();
-          if (!disjoint) {
-            const ns = gl.getQueryParameter(q, gl.QUERY_RESULT);
-            this.gpuTimeSamplesMs.push(ns / 1e6);
-            if (this.gpuTimeSamplesMs.length > 600) this.gpuTimeSamplesMs.shift();
-          }
-          gl.deleteQuery(q);
-        }
-      }
+      this.harvestTimerQueries();
 
       let timerQ = null;
       if (this.extTimer && this.pendingTimerQueries.length < 4) {
@@ -1389,13 +1647,44 @@
       gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.fbo.resolveFbo);
       gl.blitFramebuffer(0, 0, this.fbo.w, this.fbo.h, 0, 0, this.fbo.w, this.fbo.h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
 
-      // 5) Post-process to screen
+      // 5a) Bloom: threshold + downsample, then horizontal/vertical ping-pong blur.
+      // TIME_ELAPSED queries cannot nest, so split the frame query around these passes.
+      let timerItem = null;
+      if (timerQ) {
+        gl.endQuery(this.extTimer.TIME_ELAPSED_EXT);
+        timerItem = {
+          level: S.bloom || 0,
+          generation: this.bloomGeneration || 0,
+          parts: [{ q: timerQ, bloom: false }]
+        };
+      }
+      if (S.bloom > 0 && timerItem) {
+        const bq = gl.createQuery();
+        gl.beginQuery(this.extTimer.TIME_ELAPSED_EXT, bq);
+        this.renderBloom(S.bloom);
+        gl.endQuery(this.extTimer.TIME_ELAPSED_EXT);
+        timerItem.parts.push({ q: bq, bloom: true });
+      } else {
+        this.renderBloom(S.bloom || 0);
+      }
+      actualDraws += this.lastBloomWork.passes;
+      if (timerItem) {
+        timerQ = gl.createQuery();
+        gl.beginQuery(this.extTimer.TIME_ELAPSED_EXT, timerQ);
+        timerItem.parts.push({ q: timerQ, bloom: false });
+      }
+
+      // 5b) Post-process to screen
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.viewport(0, 0, this.cv.width, this.cv.height);
       gl.disable(gl.DEPTH_TEST);
       gl.useProgram(this.progs.post);
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.fbo.colorTex);
       gl.uniform1i(gl.getUniformLocation(this.progs.post, 'uColorTex'), 0);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, S.bloom > 0 && this.bloomFbo ? this.bloomFbo.targets[0].tex : this.fbo.colorTex);
+      gl.uniform1i(gl.getUniformLocation(this.progs.post, 'uBloomTex'), 1);
+      gl.activeTexture(gl.TEXTURE0);
       gl.uniform2f(gl.getUniformLocation(this.progs.post, 'uTexel'), 1 / this.fbo.w, 1 / this.fbo.h);
       gl.uniform1i(gl.getUniformLocation(this.progs.post, 'uBloom'), S.bloom);
       gl.uniform1i(gl.getUniformLocation(this.progs.post, 'uSsao'), S.ssao);
@@ -1409,7 +1698,7 @@
 
       if (timerQ) {
         gl.endQuery(this.extTimer.TIME_ELAPSED_EXT);
-        this.pendingTimerQueries.push(timerQ);
+        this.pendingTimerQueries.push(timerItem);
       }
 
       // 6) Redraw 2D HUD every frame (Section 1 requirement)
@@ -1427,7 +1716,8 @@
         lights: S.lights,
         particles: this.particleCount,
         target_particles: S.particles,
-        effects: { pbr: S.pbr, bloom: S.bloom, ssao: S.ssao, dof: S.dof, ssr: S.ssr, fog: S.fog, hdr: S.hdr }
+        effects: { pbr: S.pbr, bloom: S.bloom, ssao: S.ssao, dof: S.dof, ssr: S.ssr, fog: S.fog, hdr: S.hdr },
+        bloom_work: Object.assign({}, this.lastBloomWork)
       };
       return this.lastFrameCounts;
     }
@@ -1760,10 +2050,15 @@
     const files = ['s26-true-test.html', 's26-true-test.js', 's26-bench-helpers.js', 'game-logic-load.js', 's26-benchmark.html', 's26-true-test-bridge.html', 's26-true-test-bridge-v111.js'];
     const hashes = {};
     const problems = [];
+    let pageText = null;
     for (const f of files) {
       try {
         const resp = await fetch(f, { cache: 'no-store', method: 'GET' });
-        if (resp.ok) hashes[f] = await sha256Hex(await resp.text());
+        if (resp.ok) {
+          const text = await resp.text();
+          if (f === 's26-true-test.html') pageText = text;
+          hashes[f] = await sha256Hex(text);
+        }
         else { hashes[f] = 'fetch_status_' + resp.status; problems.push(f + ' HTTP ' + resp.status); }
       } catch (e) {
         hashes[f] = 'fetch_err'; problems.push(f + ' fetch failed');
@@ -1783,6 +2078,8 @@
     } else {
       const pairs = [
         ['s26-true-test.js', expected.build_js],
+        ['s26-bench-helpers.js', expected.bench_helpers],
+        ['game-logic-load.js', expected.game_logic_load],
         ['shaders', expected.shaders],
         ['keyframes', expected.keyframes],
         ['seeds', expected.seeds],
@@ -1793,6 +2090,28 @@
         checks.push({ item: name, expected: exp || null, actual: hashes[name], match: ok });
         if (!ok) problems.push(name + ' hash mismatch');
       }
+
+      // The page cannot contain the SHA-256 of its own complete bytes. It stores the SHA-256
+      // of the page with only this one field replaced by 64 zeros. Every other byte is covered.
+      let normalized = null;
+      if (pageText !== null) {
+        const re = /(\n  page_normalized: ")[0-9a-f]{64}(")/g;
+        const matches = pageText.match(re) || [];
+        if (matches.length === 1) {
+          normalized = await sha256Hex(pageText.replace(re, '$1' + '0'.repeat(64) + '$2'));
+        }
+      }
+      const pageOk = !!expected.page_normalized && normalized === expected.page_normalized;
+      checks.push({
+        item: 's26-true-test.html', expected: expected.page_normalized || null,
+        actual: normalized, raw_sha256: hashes['s26-true-test.html'],
+        method: 'page_normalized field replaced by 64 zeros', match: pageOk
+      });
+      if (!pageOk) problems.push('s26-true-test.html hash mismatch');
+
+      const presetOk = !!expected.preset_hash && presetHash === expected.preset_hash;
+      checks.push({ item: 'preset_hash', expected: expected.preset_hash || null, actual: presetHash, match: presetOk });
+      if (!presetOk) problems.push('preset hash mismatch');
     }
 
     // Page-scoped stale-version check (GET only, no cache): s26-true-test.version.json
@@ -1822,6 +2141,13 @@
     } catch (_) {
       versionStatus = 'fetch failed';
       problems.push('s26-true-test.version.json fetch failed');
+    }
+
+    // No manifest item may be hashed without a comparison.
+    for (const name of Object.keys(hashes)) {
+      if (!checks.some((c) => c.item === name)) {
+        if (!problems.some((p) => p.indexOf(name) === 0)) problems.push(name + ' was hashed but not checked');
+      }
     }
 
     return {
@@ -1915,6 +2241,8 @@
     recordExternalEvent(kind, detail) {
       const ev = { kind, detail, t: performance.now(), at: new Date().toISOString() };
       this.externalEventQueue.push(ev);
+      // Hidden tabs pause requestAnimationFrame: end and save the active loop immediately.
+      if (this.activeLoopInterrupt) this.activeLoopInterrupt();
     },
 
     async acquireWakeLock() {
@@ -1945,11 +2273,19 @@
       $('run3Btn').addEventListener('click', () => this.startRun(3, false));
       $('resumeBtn').addEventListener('click', () => this.resumeCampaign());
       $('restartBtn').addEventListener('click', () => this.restartPending());
-      $('clearBtn').addEventListener('click', async () => {
-        await Store.clearAll();
+      $('clearBtn').addEventListener('click', () => this.guardedRunRequest(async () => {
+        const saved = await Store.getAllSaved();
+        if (!saved.records.length && !saved.checkpoints.length) {
+          this.campaign = null;
+          await this.refreshStartScreen();
+          return;
+        }
+        const approval = await this.confirmDiscard(saved, false);
+        if (!approval) return;
+        await Store.clearAll(approval);
         this.campaign = null;
         await this.refreshStartScreen();
-      });
+      }));
       $('pauseBtn').addEventListener('click', () => {
         this.pauseRequested = true;
         $('pauseBtn').textContent = 'Pausing after rung...';
@@ -2016,7 +2352,8 @@
         $('shareStartBtn').disabled = false;
 
         // Cool-down check
-        const sinceMs = cp.last_run_ended_at ? (Date.now() - cp.last_run_ended_at) : CONFIG.TIMING.cooldownMinMs;
+        const endedAt = this.cooldownStart(cp);
+        const sinceMs = endedAt ? (Date.now() - endedAt) : CONFIG.TIMING.cooldownMinMs;
         const coolRemainMs = Math.max(0, CONFIG.TIMING.cooldownMinMs - sinceMs);
         if (coolRemainMs > 0) {
           $('coolBanner').style.display = 'block';
@@ -2027,15 +2364,18 @@
           $('coolBanner').style.display = 'none';
         }
 
-        const canResume = cp.status === 'paused' && compat.ok && !blocked && coolRemainMs === 0;
-        resumeBtn.style.display = cp.status === 'paused' && !cp.pending_restart ? 'block' : 'none';
+        const resumable = cp.status === 'paused' || cp.status === 'running';
+        const canResume = resumable && compat.ok && !blocked && coolRemainMs === 0;
+        resumeBtn.style.display = resumable && !cp.pending_restart ? 'block' : 'none';
         const restartBtn = $('restartBtn');
         restartBtn.style.display = cp.pending_restart ? 'block' : 'none';
         restartBtn.disabled = !(cp.pending_restart && compat.ok && !blocked);
         if (cp.pending_restart) restartBtn.textContent = 'Restart ' + cp.pending_restart.target + ' (' + cp.pending_restart.kind + ')';
         resumeBtn.disabled = !canResume;
-        if (cp.status === 'paused' && !compat.ok) {
+        if (resumable && !compat.ok) {
           resumeBtn.textContent = 'Resume Blocked: ' + compat.reason;
+        } else if (cp.status === 'running') {
+          resumeBtn.textContent = 'Resume Interrupted Run (Run ' + cp.current_run + ')';
         } else {
           resumeBtn.textContent = 'Resume Saved Sitting (Run ' + cp.current_run + ')';
         }
@@ -2120,16 +2460,63 @@
     },
 
     async logRecord(type, data) {
+      const linked = Object.assign({}, data);
+      const active = this.campaign.active_loop;
+      if (active && (type === 'scene_loop' || type === 'scene_loop_discarded' || type === 'scene_loop_context_lost') &&
+          !linked.loop_id && linked.scene === active.scene && linked.label === active.label) {
+        linked.loop_id = active.loop_id;
+      }
       const res = await Store.appendRecord(
-        Object.assign({ campaign_id: this.campaign.campaign_id, run: this.campaign.current_run, type }, data),
+        Object.assign({ campaign_id: this.campaign.campaign_id, run: this.campaign.current_run, type }, linked),
         this.campaign.last_record_hash
       );
       this.campaign.last_record_hash = res.record_hash;
       return res;
     },
 
+    collectBloomTiming(level) {
+      const C = this.campaign;
+      if (!C.bloom_gpu_by_level) C.bloom_gpu_by_level = {};
+      const E = this.engine;
+      if (E) E.harvestTimerQueries();
+      if (E && E.bloomCollected && E.bloomCollected.length) {
+        if (!C.bloom_samples) C.bloom_samples = {};
+        for (const sample of E.bloomCollected) {
+          const k = String(sample.level);
+          if (!C.bloom_samples[k]) C.bloom_samples[k] = [];
+          C.bloom_samples[k].push(sample.ms);
+          if (C.bloom_samples[k].length > 300) C.bloom_samples[k].shift();
+        }
+        E.bloomCollected = [];
+      }
+      for (let l = 0; l <= 3; l++) {
+        const samples = C.bloom_samples && C.bloom_samples[String(l)] ? C.bloom_samples[String(l)] : [];
+        if (l === 0) {
+          C.bloom_gpu_by_level[l] = {
+            level: 0, enabled: false, iterations: 0, passes: 0,
+            gpu_ms: 'not measured', samples_n: 0, source: 'not measured', note: 'bloom off'
+          };
+        } else {
+          C.bloom_gpu_by_level[l] = {
+            level: l, enabled: true, iterations: l, passes: 1 + 2 * l,
+            gpu_ms: samples.length ? rn(median(samples), 1000) : 'not measured',
+            samples_n: samples.length,
+            source: samples.length ? 'timer_query' : 'not measured'
+          };
+        }
+      }
+      return {
+        level,
+        gpu_ms: C.bloom_gpu_by_level[level] ? C.bloom_gpu_by_level[level].gpu_ms : 'not measured',
+        by_level: clone(C.bloom_gpu_by_level)
+      };
+    },
+
     async saveCheckpointNow(statusOverride) {
       if (statusOverride) this.campaign.status = statusOverride;
+      if (this.engine && (this.campaign.bloom_gpu_by_level || (this.engine.bloomCollected && this.engine.bloomCollected.length) || this.engine.pendingTimerQueries.length)) {
+        this.collectBloomTiming(this.engine.appliedS ? (this.engine.appliedS.bloom || 0) : 0);
+      }
       await Store.saveCheckpoint(this.campaign);
     },
 
@@ -2197,33 +2584,180 @@
 
     // Run one full 20 s scored scene loop (with settle + optional probe frame at t=10s)
     async runSceneLoop(sceneId, S, label) {
+      this.activeLoopState = null;
+      try {
+        const result = await this.runSceneLoopInner(sceneId, S, label);
+        // The discarded attempt is already saved. Wait until the page is visible again
+        // before the caller starts a retest, so a hidden period does not consume retries.
+        if (result && result.discarded && document.hidden && !this.stopRequested) {
+          await new Promise((resolve) => {
+            const check = () => {
+              if (!document.hidden || this.stopRequested) {
+                clearInterval(timer);
+                document.removeEventListener('visibilitychange', check);
+                window.removeEventListener('pageshow', check);
+                resolve();
+              }
+            };
+            const timer = setInterval(check, 250);
+            document.addEventListener('visibilitychange', check);
+            window.addEventListener('pageshow', check);
+            check();
+          });
+        }
+        return result;
+      } catch (err) {
+        const st = this.activeLoopState;
+        if (st && !st.saved) {
+          try {
+            await this.logDiscardedLoop(st.makeRecord('error', { phase: st.phase, error: String(err && err.message || err) }));
+            st.saved = true;
+          } catch (_) {}
+        }
+        throw err;
+      } finally {
+        this.activeLoopInterrupt = null;
+        this.activeLoopState = null;
+      }
+    },
+
+    async logDiscardedLoop(rec) {
+      const clean = Object.assign({}, rec, { discarded: true, scored: false, t60: null, t120: null });
+      const saved = await this.logRecord('scene_loop_discarded', clean);
+      return Object.assign({}, clean, { discard_record_hash: saved.record_hash });
+    },
+
+    // A completed loop can still be invalidated by the reference check that follows it.
+    // The log is append-only, so add a discard record that points back to the original.
+    async discardAfterReference(loopRes, action) {
+      if (!loopRes || loopRes.discarded) return loopRes;
+      const reason = action.changed ? 'display_refresh_changed' :
+        (action.unstableInterrupted ? 'display_refresh_unstable' : 'display_refresh_check_failed');
+      const rec = await this.logDiscardedLoop({
+        scene: loopRes.scene,
+        label: loopRes.label,
+        rung: loopRes.rung,
+        rung_index: loopRes.rung_index,
+        stage: loopRes.stage,
+        attempt: loopRes.attempt,
+        phase: 'post_reference',
+        reason: reason,
+        reason_flags: [reason],
+        external_events: [],
+        refresh: { changed: !!action.changed, unstable: !!action.unstableInterrupted, pause: !!action.pause, detail: action.reason || null },
+        settings: loopRes.settings ? clone(loopRes.settings) : null,
+        display_mode: loopRes.display_mode || null,
+        original_record_hash: loopRes.record_hash || null,
+        intervals_n: loopRes.intervals ? loopRes.intervals.length : 0,
+        intervals: loopRes.intervals ? loopRes.intervals.slice() : [],
+        settle_intervals: loopRes.settle_intervals ? loopRes.settle_intervals.slice() : []
+      });
+      return Object.assign({}, rec, { original_loop_discarded: true });
+    },
+
+    async runSceneLoopInner(sceneId, S, label) {
       const isBridge = sceneId === 'BRIDGE';
+      const C = this.campaign;
+      if (!C.loop_attempts) C.loop_attempts = {};
+      const attemptKey = [C.current_run, C.stage || '', C.rungIndex, label, sceneId].join('|');
+      const attempt = (C.loop_attempts[attemptKey] || 0) + 1;
+      C.loop_attempts[attemptKey] = attempt;
+      const meta = {
+        scene: sceneId, label: label, rung: label,
+        rung_index: isBridge ? null : C.rungIndex,
+        stage: C.stage || null, attempt: attempt
+      };
+
+      // Capture external events from the moment this attempt begins, including bridge startup.
+      this.externalEventQueue = [];
+      const T = CONFIG.TIMING;
+      const settleIvs = [];
+      const intervals = [];
+      let loopError = null;
+      let settleContextLost = false;
+      const failLoop = (err) => {
+        loopError = err;
+        if (this.activeLoopInterrupt) this.activeLoopInterrupt();
+      };
+      const state = { phase: 'start', saved: false, makeRecord: null };
+      this.activeLoopState = state;
+      const makeRecord = (reason, extra) => {
+        const events = this.externalEventQueue.slice();
+        const flags = [reason];
+        for (const e of events) if (!flags.includes(e.kind)) flags.push(e.kind);
+        return Object.assign({}, meta, {
+          reason: reason,
+          reason_flags: flags,
+          phase: state.phase,
+          external_events: events,
+          settings: clone(S),
+          display_mode: C.display_mode || null,
+          intervals_n: intervals.length,
+          intervals: intervals.slice(),
+          settle_intervals: settleIvs.slice()
+        }, extra || {});
+      };
+      state.makeRecord = makeRecord;
+      C.active_loop = Object.assign({}, meta, {
+        loop_id: uuid(), settings: clone(S), display_mode: C.display_mode || null,
+        started_at: new Date().toISOString()
+      });
+      await this.saveCheckpointNow();
+      state.phase = 'start';
+      const discard = async (reason, extra, result) => {
+        state.saved = true;
+        const rec = await this.logDiscardedLoop(makeRecord(reason, extra));
+        return Object.assign({}, rec, result || {});
+      };
+      const eventReason = () => {
+        const e = this.externalEventQueue[0];
+        return e ? e.kind : 'external_interruption';
+      };
+
       if (isBridge) {
         const bi = await Bridge.start();
         if (!bi.hash_match) {
           await this.logRecord('bridge_hash_mismatch', bi);
-          return { aborted: true, bridge_hash_mismatch: true, bridge: bi };
+          await discard('bridge_hash_mismatch', { bridge: bi });
+          return { aborted: true, bridge_hash_mismatch: true, bridge: bi, discarded: true, scored: false };
         }
       } else {
         this.engine.applySettings(S, sceneId);
       }
       const streamedBytes = isBridge ? 0 : this.engine.stepStreaming(sceneId);
-      this.externalEventQueue = [];
       this.lastBufSig = this.engine.cv.width + 'x' + this.engine.cv.height + '@' + (window.devicePixelRatio || 1);
-
-      const T = CONFIG.TIMING;
-      const settleIvs = [];
+      if (document.hidden && this.running && !this.externalEventQueue.some((e) => e.kind === 'visibility_hidden')) {
+        this.recordExternalEvent('visibility_hidden', 'Page hidden');
+      }
       let settleLong = false;
       let stableStreak = 0;
 
       // 1) Settle phase (Section 2: >= 2 s, until 30 consecutive intervals within +/-20% of median, max 5 s)
       $('phaseLine').textContent = label + ' · Settle (' + sceneId + ')';
-      await new Promise((resolve) => {
+      state.phase = 'settle';
+      await new Promise((done) => {
+        let finished = false;
+        const resolve = () => {
+          if (finished) return;
+          finished = true;
+          this.activeLoopInterrupt = null;
+          done();
+        };
         const t0 = performance.now();
         let last = 0;
+        this.activeLoopInterrupt = resolve;
+        if (this.stopRequested || this.externalEventQueue.length) { resolve(); return; }
         const step = (now) => {
+          if (finished) return;
           if (this.stopRequested || this.externalEventQueue.length) { resolve(); return; }
-          if (!isBridge) this.engine.renderSceneFrame(sceneId, S, (now - t0) / 1000, 'settle');
+          try {
+            if (!isBridge) this.engine.renderSceneFrame(sceneId, S, (now - t0) / 1000, 'settle');
+          } catch (err) { failLoop(err); return; }
+          const settleSig = this.engine.cv.width + 'x' + this.engine.cv.height + '@' + (window.devicePixelRatio || 1);
+          if (settleSig !== this.lastBufSig) {
+            this.recordExternalEvent('buffer_or_dpr_change', this.lastBufSig + ' -> ' + settleSig);
+            return;
+          }
           if (last > 0) {
             const d = now - last;
             settleIvs.push(d);
@@ -2240,25 +2774,64 @@
         };
         requestAnimationFrame(step);
       });
+      if (loopError) throw loopError;
 
-      if (this.stopRequested) return { aborted: true };
+      if (this.stopRequested) {
+        await discard(this.externalEventQueue.length ? eventReason() : 'user_stopped', { stopped: true });
+        return { aborted: true, discarded: true, scored: false };
+      }
       if (this.externalEventQueue.length) {
-        return { interrupted: true, external_events: this.externalEventQueue.slice(), intervals: [] };
+        const d = await discard(eventReason(), null, { interrupted: true });
+        return d;
+      }
+      if (this.engine.contextLost) {
+        // Handle a context loss during settling through the same context-loss path below.
+        settleContextLost = true;
       }
 
       // 2) Scored 20.0 s loop from t = 0
       $('phaseLine').textContent = label + ' · Scene ' + sceneId + ' (' + CONFIG.SCENES[sceneId].name + ')';
-      const intervals = [];
+      state.phase = settleContextLost ? 'settle' : 'scored';
       let probeSample = null;
       let probeDone = false;
       let selfFreeze = false;
       let dynamicResViolation = false;
-      let ctxLost = false;
+      let ctxLost = settleContextLost;
+      let bridgeTimedOut = false;
 
-      await new Promise((resolve) => {
+      if (!settleContextLost) await new Promise((done) => {
+        let finished = false;
+        let timer = null;
+        const resolve = () => {
+          if (finished) return;
+          finished = true;
+          if (timer !== null) clearTimeout(timer);
+          this.activeLoopInterrupt = null;
+          done();
+        };
         const loopStart = performance.now();
         let last = 0;
+        this.activeLoopInterrupt = () => {
+          if (this.engine.contextLost && !this.stopRequested) ctxLost = true;
+          resolve();
+        };
+        const bridgeTimeoutMs = FORCE_BRIDGE_TIMEOUT ? 1500 : CONFIG.BRIDGE_TIMEOUT_MS;
+        if (isBridge) {
+          timer = setTimeout(() => {
+            bridgeTimedOut = FORCE_BRIDGE_TIMEOUT || intervals.length === 0 || intervals.length < CONFIG.BRIDGE_MIN_INTERVALS;
+            resolve();
+          }, bridgeTimeoutMs);
+        }
         const step = (now) => {
+          if (finished) return;
+          try {
+            stepInner(now);
+          } catch (err) {
+            loopError = err;
+            resolve();
+          }
+        };
+        const stepInner = (now) => {
           if (this.stopRequested) { resolve(); return; }
           if (this.engine.contextLost) { ctxLost = true; resolve(); return; }
 
@@ -2312,39 +2885,77 @@
             }
           }
 
-          if (elapsedMs >= T.loopDurationMs) { resolve(); return; }
+          if (isBridge) {
+            const actualElapsed = Math.max(elapsedMs, performance.now() - loopStart);
+            const enough = intervals.length >= CONFIG.BRIDGE_MIN_INTERVALS && intervals.length > 0;
+            if (actualElapsed >= bridgeTimeoutMs) {
+              if (!enough || FORCE_BRIDGE_TIMEOUT) bridgeTimedOut = true;
+              resolve(); return;
+            }
+            if (!FORCE_BRIDGE_TIMEOUT && enough && elapsedMs >= T.loopDurationMs) { resolve(); return; }
+          } else if (elapsedMs >= T.loopDurationMs) { resolve(); return; }
           requestAnimationFrame(step);
         };
         requestAnimationFrame(step);
       });
+      if (loopError) throw loopError;
 
-      if (this.stopRequested) return { aborted: true };
+      if (this.stopRequested) {
+        await discard(this.externalEventQueue.length ? eventReason() : 'user_stopped', { stopped: true });
+        return { aborted: true, discarded: true, scored: false };
+      }
 
       // WebGL context loss handling (Section 2)
       if (ctxLost) {
         const lostAt = performance.now();
-        // Wait up to 2 s to see if an external event explains it, and up to 10 s for restore
+        // Context loss: external events up to 2 s after the loss explain it (Section 2).
+        // Keep waiting up to 10 s for restoration either way.
         let restored = false;
         while (performance.now() - lostAt < T.ctxRestoreTimeoutMs) {
           if (!this.engine.contextLost) { restored = true; break; }
           await new Promise((r) => setTimeout(r, 200));
         }
-        const hadExt = this.externalEventQueue.length > 0;
-        return {
-          context_lost: true,
-          context_restored: restored,
-          interrupted: hadExt,
-          external_events: this.externalEventQueue.slice(),
-          intervals: intervals.map((x) => rn(x, 100))
-        };
+        const explaining = this.externalEventQueue.filter((e) => e.t <= lostAt + T.ctxExtWindowMs);
+        const hadExt = explaining.length > 0;
+        if (hadExt) {
+          return await discard('webgl_context_lost_external', {
+            context_lost: true, context_restored: restored,
+            external_events: this.externalEventQueue.slice()
+          }, { interrupted: true });
+        }
+        // No external cause: this remains a failure of the rung. Keep the attempt.
+        state.saved = true;
+        const failRec = makeRecord('webgl_context_lost', {
+          context_lost: true, context_restored: restored, interrupted: false,
+          discarded: false, scored: true, verdict: 'fail', t60: null, t120: null
+        });
+        failRec.phase = state.phase;
+        const saved = await this.logRecord('scene_loop_context_lost', failRec);
+        return Object.assign({}, failRec, { record_hash: saved.record_hash });
       }
 
       if (this.externalEventQueue.length) {
-        return {
-          interrupted: true,
-          external_events: this.externalEventQueue.slice(),
-          intervals: intervals.map((x) => rn(x, 100))
-        };
+        return await discard(eventReason(), null, { interrupted: true });
+      }
+
+      // Never score a bridge loop without the required number of raw intervals.
+      if (isBridge && (intervals.length === 0 || intervals.length < CONFIG.BRIDGE_MIN_INTERVALS || bridgeTimedOut || FORCE_BRIDGE_TIMEOUT)) {
+        this.addFlag('bridge_insufficient_samples');
+        C.bridge_insufficient_samples = C.bridge_insufficient_samples || [];
+        C.bridge_insufficient_samples.push({
+          label: label, attempt: attempt, intervals_n: intervals.length,
+          required: CONFIG.BRIDGE_MIN_INTERVALS,
+          timeout_ms: FORCE_BRIDGE_TIMEOUT ? 1500 : CONFIG.BRIDGE_TIMEOUT_MS
+        });
+        return await discard('bridge_insufficient_samples', {
+          flag: 'bridge_insufficient_samples',
+          timed_out: true,
+          forced_timeout: !!FORCE_BRIDGE_TIMEOUT,
+          required_intervals: CONFIG.BRIDGE_MIN_INTERVALS,
+          timeout_ms: FORCE_BRIDGE_TIMEOUT ? 1500 : CONFIG.BRIDGE_TIMEOUT_MS,
+          counts: Bridge.counts(),
+          settle_long: settleLong
+        }, { bridge_insufficient_samples: true });
       }
 
       // Score both T60 and T120 from the exact same intervals (Section 0)
@@ -2376,6 +2987,13 @@
       const loopRec = {
         scene: sceneId,
         label,
+        rung: label,
+        rung_index: meta.rung_index,
+        stage: meta.stage,
+        attempt: attempt,
+        scored: true,
+        discarded: false,
+        intervals_n: intervals.length,
         settings: clone(S),
         settle_long: settleLong,
         dynamic_res_violation: dynamicResViolation,
@@ -2394,8 +3012,16 @@
         intervals: intervals.map((x) => rn(x, 100))
       };
 
-      await this.logRecord('scene_loop', loopRec);
-      return loopRec;
+      if (isBridge) {
+        loopRec.required_intervals = CONFIG.BRIDGE_MIN_INTERVALS;
+        loopRec.counts = Bridge.counts();
+      }
+      if (!isBridge) {
+        loopRec.bloom_timing = this.collectBloomTiming(S.bloom || 0);
+      }
+      state.saved = true;
+      const savedLoop = await this.logRecord('scene_loop', loopRec);
+      return Object.assign({}, loopRec, { record_hash: savedLoop.record_hash, settle_intervals: settleIvs.slice() });
     },
 
     // ========================================================================
@@ -2459,16 +3085,59 @@
     // RUNG EVALUATOR (Section 2 Retry + Section 4 Display Switch + Addendum #3)
     // ========================================================================
     async evaluateRung(S, label, activeTargets) {
-      const rot = CONFIG.SCENE_ROTATIONS[this.campaign.rungIndex % 3];
-      this.campaign.rungIndex++;
-      const sceneResults = {};
-      let rungInterrupts = 0;
-      const sceneRetests = { A: 0, B: 0, C: 0 };
-      const standingFails = { T60: false, T120: false };
+      const C = this.campaign;
+      const confirming = C.current_run !== 1;
+      const key = canonicalJson({ run: C.current_run, stage: C.stage || null, label: confirming ? label : null, S, activeTargets });
+      let P = null;
+      if (confirming) {
+        if (!C.confirm_rungs) C.confirm_rungs = [];
+        if (this.confirmReplay) {
+          const i = this.confirmReplayIndex || 0;
+          const candidate = C.confirm_rungs[i];
+          if (candidate && candidate.key === key) {
+            P = candidate;
+            this.confirmReplayIndex = i + 1;
+            if (P.terminal) return clone(P.terminal);
+            this.confirmReplay = false;
+          } else {
+            C.confirm_rungs = C.confirm_rungs.slice(0, i);
+            this.confirmReplay = false;
+          }
+        }
+      } else if (this.run1Replay) {
+        this.run1Replay = false;
+        if (C.rung_progress && C.rung_progress.key === key) P = C.rung_progress;
+      }
+      if (!P) {
+        const pos = this.nextRungSearch || { rr_cursor: C.rrCursor, sim_rung_counter: this.simRungCounter };
+        P = {
+          key, run: C.current_run, stage: C.stage || null, label,
+          rung_index: C.rungIndex,
+          rr_cursor: pos.rr_cursor,
+          sim_rung_counter: pos.sim_rung_counter,
+          sceneResults: {}, rungInterrupts: 0,
+          sceneRetests: { A: 0, B: 0, C: 0 },
+          standingFails: { T60: false, T120: false },
+          terminal: null
+        };
+        if (confirming) C.confirm_rungs.push(P);
+        else C.rung_progress = P;
+      }
+      this.nextRungSearch = null;
+      if (P.terminal) {
+        C.rungIndex = Math.max(C.rungIndex, P.rung_index + 1);
+        return clone(P.terminal);
+      }
+      C.rungIndex = P.rung_index + 1;
+      await this.saveCheckpointNow();
+      const rot = CONFIG.SCENE_ROTATIONS[P.rung_index % 3];
+      const sceneResults = P.sceneResults;
+      const sceneRetests = P.sceneRetests;
+      const standingFails = P.standingFails;
 
       for (let si = 0; si < rot.length; si++) {
         const sceneId = rot[si];
-        let doneScene = false;
+        let doneScene = Object.prototype.hasOwnProperty.call(sceneResults, sceneId);
 
         while (!doneScene) {
           if (this.stopRequested) return { aborted: true };
@@ -2494,22 +3163,33 @@
           // Reference check AFTER loop (Section 4: bounds the loop; verdict final only after this)
           const postRef = await this.runReferenceCheck(false, label + ':post:' + sceneId);
           const postAction = this.handleRefResult(postRef, 'search');
-          if (postAction.pause) return { pause: true, pauseReason: postAction.reason };
+          if (postAction.pause) {
+            await this.discardAfterReference(loopRes, postAction);
+            return { pause: true, pauseReason: postAction.reason };
+          }
 
           // Addendum #3: If a refresh change happened in postRef, it invalidates the just-completed
           // loop (even if it looked like a failure!) — rerun ONLY this rung's affected window.
           const affectedByRefresh = postAction.changed || postAction.unstableInterrupted;
 
           if (loopRes.interrupted || affectedByRefresh) {
-            rungInterrupts++;
-            if (rungInterrupts > CONFIG.TIMING.maxInterruptsPerRung) {
-              return { inconclusive: true, reason: 'too_many_interruptions', sceneResults };
+            if (affectedByRefresh && !loopRes.discarded) {
+              await this.discardAfterReference(loopRes, postAction);
             }
-            if (sceneRetests[sceneId] < CONFIG.TIMING.maxRetestsPerScenePerRung) {
+            P.rungInterrupts++;
+            C.active_loop = null;
+            let failure = null;
+            if (P.rungInterrupts > CONFIG.TIMING.maxInterruptsPerRung) {
+              failure = { inconclusive: true, reason: 'too_many_interruptions', sceneResults };
+            } else if (sceneRetests[sceneId] < CONFIG.TIMING.maxRetestsPerScenePerRung) {
               sceneRetests[sceneId]++;
-              continue; // rerun only this scene's window
+            } else {
+              failure = { inconclusive: true, reason: 'scene_interrupted_twice', sceneResults };
             }
-            return { inconclusive: true, reason: 'scene_interrupted_twice', sceneResults };
+            if (failure) P.terminal = clone(failure);
+            await this.saveCheckpointNow();
+            if (failure) return failure;
+            continue; // rerun only this scene's window
           }
 
           // Uninterrupted completed loop (or unexcused WebGL context loss)
@@ -2522,25 +3202,35 @@
 
           sceneResults[sceneId] = { pass60, pass120, t60: loopRes.t60, t120: loopRes.t120 };
           doneScene = true;
+          C.active_loop = null;
 
           // Early exit: if every active target failed on this scene, skip remaining scenes (Section 3)
           const t60StillAlive = activeTargets.T60 && !standingFails.T60;
           const t120StillAlive = activeTargets.T120 && this.campaign.t120_status === 'active' && !standingFails.T120;
           if (!t60StillAlive && !t120StillAlive) {
-            return {
+            P.terminal = clone({
               pass60: !standingFails.T60,
               pass120: activeTargets.T120 && this.campaign.t120_status === 'active' && !standingFails.T120,
               sceneResults
-            };
+            });
+          } else if (si === rot.length - 1) {
+            P.terminal = clone({
+              pass60: !standingFails.T60,
+              pass120: activeTargets.T120 && this.campaign.t120_status === 'active' && !standingFails.T120,
+              sceneResults
+            });
           }
+          await this.saveCheckpointNow();
+          if (P.terminal) return clone(P.terminal);
         }
       }
 
-      return {
+      P.terminal = clone({
         pass60: !standingFails.T60,
         pass120: activeTargets.T120 && this.campaign.t120_status === 'active' && !standingFails.T120,
         sceneResults
-      };
+      });
+      return clone(P.terminal);
     },
 
     handleRefResult(refOut, phase) {
@@ -2604,23 +3294,57 @@
       const pfAct = this.handleRefResult(pf, 'search');
       if (pfAct.pause) return this.pauseAndShow(pfAct.reason);
 
-      if (!isResume) {
+      if (isResume && C.rung_progress) {
+        C.rrCursor = C.rung_progress.rr_cursor;
+        this.simRungCounter = C.rung_progress.sim_rung_counter || 0;
+        C.rungIndex = C.rung_progress.rung_index;
+        this.run1Replay = true;
+      } else if (isResume && typeof C.search_steps === 'number') {
+        this.simRungCounter = C.search_steps;
+      }
+      if (isResume && C.probeBaseline && C.probeBaseline.passes_n) {
+        this.engine.probePassesN = C.probeBaseline.passes_n;
+      }
+
+      if (!C.preset_done) {
         // Cold heat probe calibration (Section 5)
-        await this.calibrateHeatProbe();
+        if (!C.probeBaseline) {
+          await this.calibrateHeatProbe();
+          await this.saveCheckpointNow('running');
+        }
 
         // Bridge run: 3 loops of v1.1.1 preset scene a9aefc18fc714399 (Section 8)
         C.stage = 'bridge';
-        const bridgeLoops = [];
-        for (let i = 0; i < CONFIG.TIMING.bridgeLoops; i++) {
+        const bridgeLoops = C.bridge_progress || [];
+        for (let i = bridgeLoops.length; i < CONFIG.TIMING.bridgeLoops; i++) {
           if (this.stopRequested) return this.pauseAndShow('Stopped during bridge run.');
           const r = await this.runSceneLoop('BRIDGE', CONFIG.PRESET, 'Bridge ' + (i + 1) + '/' + CONFIG.TIMING.bridgeLoops);
           if (r.aborted && !r.bridge_hash_mismatch) return this.pauseAndShow('Stopped during bridge run.');
-          bridgeLoops.push({ t60: r.t60 || null, t120: r.t120 || null, bridge_hash_mismatch: !!r.bridge_hash_mismatch, intervals_n: r.intervals ? r.intervals.length : 0 });
+          const n = r.intervals ? r.intervals.length : 0;
+          const scored = !r.discarded && !r.interrupted && r.scored !== false && n >= CONFIG.BRIDGE_MIN_INTERVALS && n > 0 && !!(r.t60 || r.t120);
+          bridgeLoops.push({
+            t60: scored ? (r.t60 || null) : null,
+            t120: scored ? (r.t120 || null) : null,
+            bridge_hash_mismatch: !!r.bridge_hash_mismatch,
+            intervals_n: n,
+            required_intervals: CONFIG.BRIDGE_MIN_INTERVALS,
+            scored: scored,
+            discarded: !!r.discarded,
+            reason: r.reason || null,
+            flag: r.bridge_insufficient_samples ? 'bridge_insufficient_samples' : null,
+            attempt: r.attempt || null
+          });
           if (r.bridge_hash_mismatch) break;
+          C.bridge_progress = bridgeLoops;
+          C.active_loop = null;
+          await this.saveCheckpointNow('running');
         }
-        C.bridgeResult = Object.assign({ loops: bridgeLoops, counts_last: Bridge.counts() }, Bridge.info());
-        Bridge.stop();
+        if (!C.bridgeResult) {
+          C.bridgeResult = Object.assign({ loops: bridgeLoops, counts_last: Bridge.counts() }, Bridge.info());
+          Bridge.stop();
+        }
         if (bridgeLoops.some((b) => b.bridge_hash_mismatch)) {
+          C.bridgeResult = null;
           return this.pauseAndShow('Bridge preset hash mismatch: the v1.1.1 scene did not hash to ' + CONFIG.BRIDGE_PRESET_HASH + '.');
         }
         await this.saveCheckpointNow('running');
@@ -2640,6 +3364,9 @@
           C.downwardQ.needed = true;
           C.downwardQ.active = true;
         }
+        C.preset_done = true;
+        C.stage = 'search';
+        C.rung_progress = null;
         await this.saveCheckpointNow('running');
       }
 
@@ -2680,11 +3407,14 @@
             const mid = rn((dq.lo + dq.hi) / 2, 1000);
             const qS = settingsAtQ(mid);
             const t0 = performance.now();
+            this.nextRungSearch = { rr_cursor: C.rrCursor, sim_rung_counter: this.simRungCounter };
             const qRes = await this.evaluateRung(qS, 'Downward T120 q=' + mid, { T60: false, T120: true });
             C.active_search_ms += (performance.now() - t0);
             if (qRes.aborted || qRes.pause) return this.pauseAndShow(qRes.pauseReason || 'Paused');
             if (qRes.pass120) { dq.lo = mid; dq.bestQ = mid; dq.bestS = qS; C.candidate_120 = clone(qS); }
             else { dq.hi = mid; }
+            C.rung_progress = null;
+            C.search_steps = this.simRungCounter;
             await this.saveCheckpointNow('running');
             continue;
           }
@@ -2702,6 +3432,7 @@
 
         // Pick next active axis in round-robin table order
         let ax = null;
+        const cursorBeforeRung = C.rrCursor;
         for (let step = 0; step < C.axes.length; step++) {
           const idx = (C.rrCursor + step) % C.axes.length;
           if (C.axes[idx].active) {
@@ -2727,6 +3458,7 @@
         const candS = applyAxisValue(C.S, ax.id, testVal);
         const label = 'Rung ' + (this.simRungCounter + 1) + ' · ' + cfg.label + ' (' + ax.status + ')';
         const t0 = performance.now();
+        this.nextRungSearch = { rr_cursor: cursorBeforeRung, sim_rung_counter: this.simRungCounter };
         const res = await this.evaluateRung(candS, label, { T60: true, T120: C.t120_status === 'active' && !C.downwardQ.needed });
         C.active_search_ms += (performance.now() - t0);
         this.simRungCounter++;
@@ -2737,6 +3469,8 @@
           ax.status = 'inconclusive';
           ax.active = false;
           this.addFlag('lower_bound');
+          C.rung_progress = null;
+          C.search_steps = this.simRungCounter;
           await this.saveCheckpointNow('running');
           continue;
         }
@@ -2752,6 +3486,8 @@
 
         // Update axis coarse / fine-bisection state
         this.advanceAxisState(ax, cfg, testVal, res.pass60, candS);
+        C.rung_progress = null;
+        C.search_steps = this.simRungCounter;
         await this.saveCheckpointNow('running');
 
         // In ?quick=1 mode, stop cleanly after 3 ladder steps so box check finishes fast
@@ -3025,8 +3761,12 @@
         return this.finishAndShowSummary('Run 3 Ended — T120 Not Measurable in Browser');
       }
 
+      const resumeHold = C.hold_resume && C.hold_resume.target === targetKey ? clone(C.hold_resume) : null;
       let confirmedS = null;
-      if (pending && pending.kind === 'stepdown' && pending.S) {
+      if (resumeHold) {
+        // A sustained hold must be continuous: restart the hold, keeping the completed confirmation.
+        confirmedS = clone(resumeHold.S);
+      } else if (pending && pending.kind === 'stepdown' && pending.S) {
         confirmedS = clone(pending.S);
       } else {
         const conf = await this.runConfirmation(targetKey);
@@ -3038,14 +3778,21 @@
       // --- Section 7: holds, with invalid-restart and first-fail step-down ---
       let holdS = confirmedS;
       let steppedDown = !!(pending && pending.kind === 'stepdown');
+      if (resumeHold) steppedDown = !!resumeHold.steppedDown;
       while (true) {
         C.stage = 'hold_' + targetKey;
+        C.hold_resume = { target: targetKey, S: clone(holdS), steppedDown };
+        C.confirm_rungs = [];
+        this.confirmReplay = false;
+        await this.saveCheckpointNow('running');
         const holdOutcome = await this.runSustainedHold(holdS, targetKey);
         if (holdOutcome.aborted) return this.pauseAndShow('Stopped during ' + targetKey + ' hold.');
         if (holdOutcome.charging) return this.pauseAndShow(holdOutcome.reason);
         C.hold_attempts = (C.hold_attempts || 0) + 1;
 
         if (holdOutcome.invalid) {
+          C.hold_resume = null;
+          C.confirm_rungs = [];
           C.hold_log.push({ attempt: C.hold_attempts, target: targetKey, result: 'invalid', reason: holdOutcome.reason, S: clone(holdS) });
           await this.logRecord('hold_invalid', { target: targetKey, reason: holdOutcome.reason, auto_restarts_used: C.auto_restarts[targetKey] });
           const t120Gone = is120 && C.t120_status === CONFIG.NOT_MEASURABLE_120;
@@ -3092,6 +3839,10 @@
           return this.finishBar(targetKey, holdS, 'NOT ESTABLISHED: preset failed its T60 hold (reported as is; High is never lowered)', holdOutcome, { preset_hold_failed: true });
         }
         const down = this.oneFineStepDown(holdS);
+        if (down) {
+          C.hold_resume = { target: targetKey, S: clone(down.S), steppedDown: true };
+          await this.saveCheckpointNow('running');
+        }
         if (!down) {
           return this.finishBar(targetKey, holdS, 'NOT ESTABLISHED: sustained ceiling below ' + sHash.slice(0, 8) + ' (no lower state at or above the preset)', holdOutcome, { no_step_down: true });
         }
@@ -3104,14 +3855,18 @@
           return this.waitForRestartTap(targetKey, 'stepdown', cd.reason).then(() => { C.pending_restart.S = down.S; return this.saveCheckpointNow('paused'); });
         }
         C.hold_log.push({ target: targetKey, step_down: { axis: down.axis, via: down.via, from: clone(holdS), to: clone(down.S) } });
-        await this.logRecord('hold_step_down', { target: targetKey, axis: down.axis, via: down.via, to: down.S });
         holdS = down.S;
         steppedDown = true;
+        C.hold_resume = { target: targetKey, S: clone(holdS), steppedDown: true };
+        await this.logRecord('hold_step_down', { target: targetKey, axis: down.axis, via: down.via, to: down.S });
       }
     },
 
     async handleInvalidConfirmOrHold(targetKey, reason) {
       const C = this.campaign;
+      C.confirm_rungs = [];
+      C.hold_resume = null;
+      this.confirmReplay = false;
       const is120 = targetKey === 'T120';
       await this.logRecord('confirm_invalid', { target: targetKey, reason, auto_restarts_used: C.auto_restarts[targetKey] });
       const t120Gone = is120 && C.t120_status === CONFIG.NOT_MEASURABLE_120;
@@ -3224,8 +3979,17 @@
           const postRef = await this.runReferenceCheck(false, 'hold:post:b' + b + ':' + sceneId);
           const postAct = this.handleRefResult(postRef, is120 ? 'run3' : 'run2');
           if (postAct.pause || postAct.changed) {
+            await this.discardAfterReference(res, postAct);
             return { invalid: true, reason: postAct.reason || ('Post-loop display change invalidated ' + targetKey + ' hold.') };
           }
+
+          if (postAct.unstableInterrupted) {
+            await this.discardAfterReference(res, postAct);
+            return { invalid: true, reason: 'Unstable display refresh invalidated ' + targetKey + ' hold.' };
+          }
+
+          this.campaign.active_loop = null;
+          await this.saveCheckpointNow();
 
           const sc = is120 ? res.t120 : res.t60;
           if (!sc || !sc.pass) allBlocksPassed = false;
@@ -3279,7 +4043,183 @@
     // ========================================================================
     // LIFECYCLE: START, RESUME, PAUSE, SUMMARY, ONE-TAP WEB SHARE
     // ========================================================================
-    async startRun(runNum, isResume) {
+    cooldownStart(cp) {
+      if (!cp) return null;
+      if (cp.status === 'running') {
+        const saved = Date.parse(cp.saved_at || '');
+        return Math.max(cp.last_run_ended_at || 0, Number.isFinite(saved) ? saved : 0) || null;
+      }
+      return cp.last_run_ended_at || null;
+    },
+
+    async guardedRunRequest(fn) {
+      // Synchronous lock: taken before the first await and released only when the request ends.
+      if (this.runRequestActive || this.running) return;
+      if (performance.now() < (this.runRequestBlockedUntil || 0)) return;
+      this.runRequestActive = true;
+      try {
+        return await fn();
+      } catch (err) {
+        alert('The test could not continue: ' + String(err && err.message || err));
+      } finally {
+        this.runRequestActive = false;
+        const finish = performance.now();
+        this.runRequestBlockedUntil = this.lastRunRequestAt && finish - this.lastRunRequestAt < 600
+          ? this.lastRunRequestAt + 600 : 0;
+      }
+    },
+
+    async confirmDiscard(saved, startingNew) {
+      const dialog = $('discardDialog');
+      const n = saved.records.length;
+      $('discardMessage').textContent = 'This will permanently delete ' + n + ' saved ' + (n === 1 ? 'record' : 'records') +
+        (saved.checkpoints.length ? ' and ' + saved.checkpoints.length + ' saved ' + (saved.checkpoints.length === 1 ? 'checkpoint' : 'checkpoints') : '') +
+        '.' + (startingNew ? ' Starting a new Run 1 replaces them.' : '') +
+        ' This cannot be undone. Share your results first if you want to keep them.';
+      const share = $('discardShareBtn');
+      const discard = $('discardConfirmBtn');
+      const cancel = $('discardCancelBtn');
+      const status = $('discardShareStatus');
+      status.textContent = '';
+      discard.disabled = true;
+      share.disabled = false;
+      const signature = savedSignature(saved);
+
+      return new Promise((resolve) => {
+        let finished = false;
+        let sharing = false;
+        const timer = setTimeout(() => { if (!sharing) discard.disabled = false; }, 800);
+        const openedAt = performance.now();
+        const finish = (approval) => {
+          if (finished) return;
+          finished = true;
+          clearTimeout(timer);
+          share.removeEventListener('click', onShare);
+          discard.removeEventListener('click', onDiscard);
+          cancel.removeEventListener('click', onCancel);
+          dialog.removeEventListener('cancel', onEscape);
+          if (dialog.open) dialog.close();
+          resolve(approval);
+        };
+        const onShare = async () => {
+          if (sharing || finished) return;
+          sharing = true;
+          discard.disabled = true;
+          share.disabled = true;
+          try {
+            await this.shareAllSavedResults(saved);
+            status.textContent = 'Sharing requested. Your saved results are still here.';
+          } catch (err) {
+            status.textContent = 'Could not share: ' + String(err && err.message || err);
+          } finally {
+            sharing = false;
+            share.disabled = false;
+            if (!finished && performance.now() - openedAt >= 800) discard.disabled = false;
+          }
+        };
+        const onDiscard = (ev) => {
+          if (finished || sharing || discard.disabled || performance.now() - openedAt < 800 || ev.detail > 1) return;
+          const approval = { signature };
+          discardApprovals.add(approval);
+          finish(approval);
+        };
+        const onCancel = () => finish(null);
+        const onEscape = (ev) => { ev.preventDefault(); finish(null); };
+        share.addEventListener('click', onShare);
+        discard.addEventListener('click', onDiscard);
+        cancel.addEventListener('click', onCancel);
+        dialog.addEventListener('cancel', onEscape);
+        dialog.showModal();
+        cancel.focus();
+      });
+    },
+
+    async shareAllSavedResults(saved) {
+      const cp = saved.checkpoints.find((c) => c.key === 'active_campaign') || null;
+      const foreign = saved.records.filter((r) => !cp || r.campaign_id !== cp.campaign_id);
+      if (!foreign.length && cp) {
+        this.campaign = await Store.loadCheckpoint();
+        return this.shareResults();
+      }
+      // Include every stored record if records exist outside the active checkpoint.
+      if (!saved.records.length && !cp) return;
+      const payload = {
+        schema: 's26-true-test-saved-storage-v1',
+        exported_at: new Date().toISOString(),
+        checkpoints: saved.checkpoints,
+        record_count: saved.records.length,
+        records: saved.records
+      };
+      const jsonStr = JSON.stringify(payload, null, 2);
+      const file = new File([jsonStr], 's26-true-test-all-saved-results.json', { type: 'application/json' });
+      if (navigator.share) {
+        try {
+          if (navigator.canShare && navigator.canShare({ files: [file] })) {
+            await navigator.share({ title: 'S26 Ultra True Ceiling Test results', files: [file] });
+          } else {
+            await navigator.share({ title: 'S26 Ultra True Ceiling Test results', text: jsonStr });
+          }
+          return;
+        } catch (e) {
+          if (e && e.name === 'AbortError') return;
+        }
+      }
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(file);
+      a.download = file.name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    },
+
+    async recoverInterruptedLoop() {
+      const C = this.campaign;
+      const records = await Store.getRecords(C.campaign_id);
+      // The checkpoint may be older than the last appended record after a reload or crash.
+      C.last_record_hash = records.length ? records[records.length - 1].record_hash : 'GENESIS';
+      const active = C.active_loop;
+      let discarded = false;
+      if (active) {
+        const linked = records.filter((r) => r.loop_id === active.loop_id);
+        const alreadyDiscarded = linked.some((r) => r.type === 'scene_loop_discarded');
+        if (!alreadyDiscarded) {
+          const original = linked.find((r) => r.type === 'scene_loop' || r.type === 'scene_loop_context_lost');
+          await this.logDiscardedLoop({
+            loop_id: active.loop_id,
+            scene: active.scene, label: active.label, rung: active.rung,
+            rung_index: active.rung_index, stage: active.stage, attempt: active.attempt,
+            phase: original ? 'before_final_verdict' : 'interrupted_session',
+            reason: 'page_reload_or_unexpected_stop',
+            reason_flags: ['page_reload_or_unexpected_stop'],
+            external_events: [],
+            settings: active.settings ? clone(active.settings) : null,
+            display_mode: active.display_mode || null,
+            original_record_hash: original ? original.record_hash : null,
+            intervals_n: original && original.intervals ? original.intervals.length : 0,
+            intervals: original && original.intervals ? original.intervals.slice() : [],
+            settle_intervals: [],
+            interrupted_samples_unavailable: !original
+          });
+          discarded = true;
+        }
+        C.active_loop = null;
+      }
+      await this.logRecord('campaign_resume', {
+        previous_status: C.status,
+        stage: C.stage || null,
+        rung_index: C.rungIndex,
+        interrupted_loop_discarded: discarded,
+        retained_scenes: C.rung_progress ? Object.keys(C.rung_progress.sceneResults || {}) : []
+      });
+      await this.saveCheckpointNow();
+    },
+
+    async startRun(runNum, isResume, internal) {
+      if (!internal) {
+        return this.guardedRunRequest(() => {
+          this.lastRunRequestAt = performance.now();
+          return this.startRun(runNum, isResume, true);
+        });
+      }
       if (this.running) return;
       const glCheck = this.engine && this.engine.gl && !this.engine.gl.isContextLost()
         ? { ok: true } : detectWebGL2();
@@ -3296,6 +4236,19 @@
         alert('Refusing to run: integrity check failed (' + this.manifest.integrity_problems.join('; ') + ').');
         return;
       }
+      let approval = null;
+      if (!isResume && runNum === 1) {
+        const saved = await Store.getAllSaved();
+        if (saved.records.length || saved.checkpoints.length) {
+          approval = await this.confirmDiscard(saved, true);
+          if (!approval) {
+            this.showScreen('start');
+            await this.refreshStartScreen();
+            return;
+          }
+        }
+      }
+
       this.pauseRequested = false;
       this.stopRequested = false;
       this.displayChangesThisSitting = 0;
@@ -3305,15 +4258,53 @@
       $('pauseBtn').disabled = false;
 
       if (!isResume && runNum === 1) {
-        await Store.clearAll();
+        if (approval) await Store.clearAll(approval);
         this.campaign = this.newCampaignState();
-      } else if (!this.campaign) {
-        this.campaign = await Store.loadCheckpoint();
+        if (this.engine) {
+          this.engine.bloomCollected = [];
+          this.engine.bloomGeneration = (this.engine.bloomGeneration || 0) + 1;
+        }
+      } else {
+        const cp = await Store.loadCheckpoint();
+        if (cp) this.campaign = cp;
         if (!this.campaign) this.campaign = this.newCampaignState();
+        else if (cp || isResume) {
+          const compat = this.checkResumeCompatibility(this.campaign);
+          if (!compat.ok) {
+            alert('Cannot continue: ' + compat.reason + '. Saved results were kept.');
+            return;
+          }
+          if (isResume && this.campaign.status === 'running') {
+            const ended = this.cooldownStart(this.campaign);
+            if (ended && Date.now() - ended < CONFIG.TIMING.cooldownMinMs) {
+              alert('Cool-down is required before resuming. Saved results were kept.');
+              return;
+            }
+          }
+        }
       }
 
       let initializing = false;
       try {
+        this.run1Replay = false;
+        this.confirmReplay = false;
+        this.confirmReplayIndex = 0;
+        this.nextRungSearch = null;
+        if (isResume) {
+          await this.recoverInterruptedLoop();
+          if (runNum !== 1) this.confirmReplay = true;
+        } else if (runNum !== 1) {
+          if (this.campaign.status === 'running' || this.campaign.active_loop) {
+            await this.recoverInterruptedLoop();
+          } else {
+            const records = await Store.getRecords(this.campaign.campaign_id);
+            this.campaign.last_record_hash = records.length ? records[records.length - 1].record_hash : 'GENESIS';
+          }
+          this.campaign.confirm_rungs = [];
+          this.campaign.hold_resume = null;
+        }
+        this.campaign.current_run = runNum;
+        await this.saveCheckpointNow('running');
         this.showScreen('run');
         if (!this.engine) {
           initializing = true;
@@ -3357,6 +4348,12 @@
     },
 
     async restartPending() {
+      return this.guardedRunRequest(() => {
+        this.lastRunRequestAt = performance.now();
+        return this.restartPendingLocked();
+      });
+    },
+    async restartPendingLocked() {
       const cp = await Store.loadCheckpoint();
       const compat = this.checkResumeCompatibility(cp);
       if (!compat.ok || !cp.pending_restart) {
@@ -3365,24 +4362,42 @@
       }
       this.campaign = cp;
       const t = cp.pending_restart.target;
-      await this.startRun(t === 'T120' ? 3 : 2, true);
+      await this.startRun(t === 'T120' ? 3 : 2, true, true);
     },
 
     async resumeCampaign() {
+      return this.guardedRunRequest(() => {
+        this.lastRunRequestAt = performance.now();
+        return this.resumeCampaignLocked();
+      });
+    },
+    async resumeCampaignLocked() {
       const cp = await Store.loadCheckpoint();
       const compat = this.checkResumeCompatibility(cp);
       if (!compat.ok) {
         alert('Cannot resume: ' + compat.reason);
         return;
       }
+      if (cp.status !== 'paused' && cp.status !== 'running') {
+        alert('Cannot resume: the saved run is not paused or interrupted.');
+        return;
+      }
+      const ended = this.cooldownStart(cp);
+      if (ended && Date.now() - ended < CONFIG.TIMING.cooldownMinMs) {
+        alert('Cool-down is required before resuming. Saved results were kept.');
+        return;
+      }
       this.campaign = cp;
-      await this.startRun(cp.current_run || 1, true);
+      await this.startRun(cp.current_run || 1, true, true);
     },
 
     hookContextLoss(cv) {
       cv.addEventListener('webglcontextlost', (e) => {
         e.preventDefault();
         if (this.engine) this.engine.contextLost = true;
+        if (this.activeLoopInterrupt && this.activeLoopState && this.activeLoopState.phase === 'scored') {
+          this.activeLoopInterrupt();
+        }
       });
       cv.addEventListener('webglcontextrestored', () => {
         if (this.engine) {
@@ -3407,6 +4422,7 @@
 
     finishAndShowSummary(title) {
       const C = this.campaign;
+      if (this.engine) this.collectBloomTiming(this.engine.appliedS ? (this.engine.appliedS.bloom || 0) : 0);
       this.showScreen('summary');
       $('sumTitle').textContent = title;
       $('sumSub').textContent = 'Campaign ' + C.campaign_id + ' · Active search ' + fmtTime(C.active_search_ms) + ' · Mode ' + (C.display_mode || 'n/a') + ' Hz · keep120=' + C.keep120;
@@ -3501,6 +4517,10 @@
         record_count: records.length,
         records
       };
+      payload.bloom_gpu_by_level = cp.bloom_gpu_by_level || Object.fromEntries([0, 1, 2, 3].map((l) => [l, {
+        level: l, enabled: l > 0, iterations: l, passes: l ? 1 + 2 * l : 0,
+        gpu_ms: 'not measured', samples_n: 0, source: 'not measured'
+      }]));
       const jsonStr = JSON.stringify(payload, null, 2);
       const sha256 = await sha256Hex(jsonStr);
       return { payload, jsonStr, sha256, filename: 's26-true-test-' + cp.campaign_id.slice(0, 8) + '.json' };
