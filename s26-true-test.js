@@ -47,7 +47,7 @@
   // CENTRALIZED CONFIG BLOCK (all thresholds & constants in one place)
   // ==========================================================================
   const CONFIG = {
-    BUILD_ID: 's26-true-test-v0.9.12',
+    BUILD_ID: 's26-true-test-v0.9.13',
     SPEC_SHA256: '335824341b0c7c3cf39c16303ce887e5e08626175891c010d4a96f2308a75eee',
     CREDITS: 'Designed and created by SlimeTrail Productions',
     BRIDGE_PRESET_HASH: 'a9aefc18fc714399',
@@ -2439,6 +2439,7 @@
       const requestedShadow = QUICK_MODE ? 256 : S.shadows;
       const auxLimit = this.auxiliaryFBOLimit();
       if (requestedShadow > auxLimit) capReasons.push('shadow_size');
+      if (requestedShadow * 2 > auxLimit) capReasons.push('shadow_atlas_size');
       if (this.probeRequestedSize > auxLimit) capReasons.push('probe_size');
       this.bufferInfo = Object.assign(this.deviceLimitInfo(), {
         res: S.res,
@@ -2448,6 +2449,8 @@
         actual_msaa: useMSAA ? Math.min(S.msaa, this.maxSamples) : 0,
         requested_shadow_size: requestedShadow,
         actual_shadow_size: Math.min(requestedShadow, auxLimit),
+        requested_shadow_atlas_size: requestedShadow * 2,
+        actual_shadow_atlas_size: Math.min(requestedShadow, Math.floor(auxLimit / 2)) * 2,
         requested_probe_size: this.probeRequestedSize,
         actual_probe_size: this.probeFbo ? this.probeFbo.size : null,
         device_limit_capped: capReasons.length > 0,
@@ -2535,7 +2538,8 @@
       }
       // Live-light shadow atlas: 2x2 tiles, each tile = preset shadow resolution (2048 at the floor),
       // so the atlas is 2 * shSize. One perspective shadow view per live key light, derived from that light.
-      const atlasSize = shSize * 2;
+      const atlasTile = Math.min(shSize, Math.floor(auxLimit / 2));
+      const atlasSize = atlasTile * 2;
       if (!this.shadowAtlas || this.shadowAtlas.size !== atlasSize) {
         if (this.shadowAtlas) {
           gl.deleteFramebuffer(this.shadowAtlas.fbo);
@@ -2555,7 +2559,7 @@
         gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, atex, 0);
         this.checkFBO(afbo, 'shadow');
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        this.shadowAtlas = { fbo: afbo, tex: atex, size: atlasSize, tile: shSize, ctxGen: this.contextGeneration };
+        this.shadowAtlas = { fbo: afbo, tex: atex, size: atlasSize, tile: atlasTile, ctxGen: this.contextGeneration };
       }
       if (this.onBufferChange && (canvasResized || !previousBufferInfo ||
           canonicalJson(previousBufferInfo) !== canonicalJson(this.bufferInfo))) {
@@ -6714,6 +6718,10 @@
             e.fbo = null;
           }
           if (e.shadowFbo) { gl.deleteFramebuffer(e.shadowFbo.fbo); gl.deleteTexture(e.shadowFbo.tex); e.shadowFbo = null; }
+          if (e.shadowAtlas) {
+            if (e.shadowAtlas.ctxGen === e.contextGeneration && gl && !gl.isContextLost()) { gl.deleteFramebuffer(e.shadowAtlas.fbo); gl.deleteTexture(e.shadowAtlas.tex); }
+            e.shadowAtlas = null;
+          }
           if (e.bloomFbo) {
             for (const t of e.bloomFbo.targets) { gl.deleteFramebuffer(t.fbo); gl.deleteTexture(t.tex); }
             e.bloomFbo = null;
