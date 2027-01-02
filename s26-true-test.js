@@ -45,7 +45,7 @@
   // CENTRALIZED CONFIG BLOCK (all thresholds & constants in one place)
   // ==========================================================================
   const CONFIG = {
-    BUILD_ID: 's26-true-test-v0.9.9',
+    BUILD_ID: 's26-true-test-v0.9.10',
     SPEC_SHA256: '088c05218d99f0267e72730bbdac21915bd53328b14ccb9393e41c1dbb220d51',
     CREDITS: 'Designed and created by SlimeTrail Productions',
     BRIDGE_PRESET_HASH: 'a9aefc18fc714399',
@@ -4021,16 +4021,10 @@
         const cause = hasExternal ? 'external' : 'self_caused';
         const ok = !!(check && check.ok && !this.engine.restorePending);
         const retryAgain = !!(check && !check.ok && check.failures.includes('context_lost'));
-        const reason = restored && check && !check.ok && !retryAgain
-          ? 'context_restore_check_failed'
-          : (!restored
-            ? (hasExternal ? 'webgl_context_lost_external_no_restore' : 'webgl_context_lost_self_caused_no_restore')
-            : (hasExternal ? 'webgl_context_lost_external' : 'webgl_context_lost_self_caused'));
-        const reasonFlags = ['context_restore_window', reason];
-        for (const e of matchedExt) if (!reasonFlags.includes(e.kind)) reasonFlags.push(e.kind);
+        const reason = restored && check && !check.ok && !retryAgain ? 'context_restore_check_failed' : 'context_restore_window';
         const info = {
           phase: lostPhase,
-          reason_flags: reasonFlags,
+          loss_cause: cause,
           context_lost: true,
           context_restored: restored,
           context_restore: true,
