@@ -26,6 +26,10 @@
   const SITTING_TEST_MS = QUICK_MODE && qs.has('sittingms') ? Number(qs.get('sittingms')) : null;
   // Quick-mode-only test hook: downcap=N raises the quick down-ladder and refine caps.
   const DOWNCAP_TEST = QUICK_MODE && qs.has('downcap') ? Number(qs.get('downcap')) : null;
+  // Quick-mode-only test hook: searchms=N raises the quick active search time limit to N ms.
+  const SEARCH_TEST_MS = QUICK_MODE && qs.has('searchms') ? Number(qs.get('searchms')) : null;
+  const QUICK_SEARCH_ACTIVE_CAP_MS = 60000;
+  const FULL_SEARCH_ACTIVE_CAP_MS = 75 * 60 * 1000;
   const QUICK_STEP_CAP = FORCE_FAIL_AXIS ? 14 : 3;
   // Quick-only: bridgetimeout=1 forces the bridge loop to time out.
   const FORCE_BRIDGE_TIMEOUT = QUICK_MODE && qs.get('bridgetimeout') === '1';
@@ -49,7 +53,7 @@
   // CENTRALIZED CONFIG BLOCK (all thresholds & constants in one place)
   // ==========================================================================
   const CONFIG = {
-    BUILD_ID: 's26-true-test-v0.9.14',
+    BUILD_ID: 's26-true-test-v0.9.15',
     SPEC_SHA256: '335824341b0c7c3cf39c16303ce887e5e08626175891c010d4a96f2308a75eee',
     CREDITS: 'Designed and created by SlimeTrail Productions',
     BRIDGE_PRESET_HASH: 'a9aefc18fc714399',
@@ -130,7 +134,7 @@
       preflightMs:        QUICK_MODE ? 400   : 10000,
       refCheckMs:         QUICK_MODE ? 180   : 1000,
       refRetryWaitMs:     QUICK_MODE ? 120   : 2000,
-      searchActiveCapMs:  QUICK_MODE ? 60000 : 75 * 60 * 1000,
+      searchActiveCapMs:  QUICK_MODE ? ((SEARCH_TEST_MS !== null && !Number.isNaN(SEARCH_TEST_MS)) ? Math.min(FULL_SEARCH_ACTIVE_CAP_MS, Math.max(QUICK_SEARCH_ACTIVE_CAP_MS, SEARCH_TEST_MS)) : QUICK_SEARCH_ACTIVE_CAP_MS) : FULL_SEARCH_ACTIVE_CAP_MS,
       sittingAutoPauseMs: (SITTING_TEST_MS && SITTING_TEST_MS > 0) ? SITTING_TEST_MS : (QUICK_MODE ? 180000 : 25 * 60 * 1000), // quick: wall clock includes the slow SwiftShader bridge
       cooldownMinMs:      QUICK_MODE ? 3000  : 15 * 60 * 1000,  // quick mode: seconds, test hook only
       cooldownMaxMs:      QUICK_MODE ? 6000  : 30 * 60 * 1000,
