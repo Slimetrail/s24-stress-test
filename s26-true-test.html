@@ -106,15 +106,61 @@
     padding: 12px 8px; background: rgba(11, 17, 24, 0.9);
   }
   body.running footer { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; padding: 7px 8px; }
+  #topBar {
+    position: fixed; top: 0; left: 0; right: 0; z-index: 30;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    min-height: calc(56px + env(safe-area-inset-top, 0px));
+    padding: calc(4px + env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) 4px max(12px, env(safe-area-inset-left, 0px));
+    background: var(--panel); border-bottom: 1px solid var(--border);
+  }
+  #topBar .topTitle { font-weight: 700; font-size: 0.85rem; color: var(--dim); min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #topBar #updateBtn { margin: 0 0 0 auto; min-height: 46px; min-width: 44px; flex: 0 1 auto; white-space: nowrap; padding: 9px 10px; font-size: 0.88rem; }
+  #start, #summary { padding-top: calc(68px + env(safe-area-inset-top, 0px)); }
+  body.running #topBar { display: none; }
+  #start .group { padding: 10px 12px; margin: 8px 0; }
+  #start .check-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-top: 6px; }
+  #start .check-item { padding: 6px 8px; overflow-wrap: anywhere; }
+  #start > .note { margin-bottom: 6px; }
+  @media (max-width: 320px) { #topBar .topTitle { display: none; } }
 </style>
 </head>
 <body>
+
+<header id="topBar">
+  <span class="topTitle">S26 Ultra</span>
+  <button class="mid" id="updateBtn" title="Reloads this page from the network to pick up the newest version">Update: reload latest version</button>
+</header>
+<script>
+// Independent of the main script so Update still works if that script fails to load.
+(function () {
+  function reloadLatest() {
+    try {
+      var u = new URL(location.href);
+      u.searchParams.set('_r', String(Date.now()));
+      location.replace(u.toString());
+    } catch (_) {
+      try { location.reload(); } catch (e) {
+        var status = document.getElementById('topBar');
+        if (status) status.querySelector('.topTitle').textContent = 'Could not reload. Close and reopen this page.';
+      }
+    }
+  }
+  function bind() {
+    var a = document.getElementById('updateBtn');
+    var b = document.getElementById('updateBtn2');
+    if (a) a.addEventListener('click', reloadLatest);
+    if (b) b.addEventListener('click', reloadLatest);
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bind);
+  else bind();
+})();
+</script>
 
 <main id="start" class="screen on">
   <h1>S26 Ultra True Performance-Ceiling Test</h1>
   <p class="note">3-run interleaved ceiling search, cold confirmation, and 20-minute sustained holds for T60 and T120. Floor: S26 Max Graphics Preset (<code>a9aefc18fc714399</code>). Keep-120 tricks: fixed off.</p>
 
-  <div id="blockBanner"></div>
+  <div id="blockBanner" role="alert"></div>
   <div id="coolBanner"></div>
 
   <div class="group">
@@ -131,15 +177,15 @@
 
   <div class="group" id="actionGroup">
     <h3>Runs (One Tap, Hands Off)</h3>
+    <p class="note" id="connectionNote" style="margin:0;color:var(--ink)">Needs an internet connection to start.</p>
     <button class="big resume" id="resumeBtn" style="display:none">Resume Saved Sitting</button>
     <button class="big resume" id="restartBtn" style="display:none">Restart</button>
-    <button class="big" id="run1Btn">Start Run 1 — Interleaved Search (T60 + T120)</button>
+    <button class="big" id="run1Btn" disabled>Start Run 1 — Interleaved Search (T60 + T120)</button>
     <button class="big secondary" id="run2Btn" disabled>Start Run 2 — Confirm + 20 min Hold (T60)</button>
     <button class="big secondary" id="run3Btn" disabled>Start Run 3 — Confirm + 20 min Hold (T120)</button>
     <div class="btn-row">
       <button class="mid" id="shareStartBtn" disabled>Share Saved Results</button>
       <button class="mid" id="clearBtn">Clear Saved Campaign</button>
-      <button class="mid" id="updateBtn" title="Reloads this page from the network to pick up the newest version">Update: reload latest version</button>
     </div>
   </div>
 
@@ -179,6 +225,11 @@
   <h1 id="sumTitle">Run Complete</h1>
   <p class="note" id="sumSub"></p>
 
+  <div class="group" id="sumBridgeGroup">
+    <h3>v1.1.1 Bridge Baseline</h3>
+    <p class="note" id="sumBridgeBloom">v1.1.1 bridge bloom 2 composites to white (known v1.1.1 bug: unnormalized blur, iterations = level, additive composite); bridge frame is a faithful but whited-out baseline</p>
+  </div>
+
   <div class="cards">
     <div class="card bar60" id="card60"><h3>BAR60 (T60)</h3><div class="mono" id="bar60Body">Not established</div></div>
     <div class="card bar120" id="card120"><h3>BAR120 (T120)</h3><div class="mono" id="bar120Body">Not established</div></div>
@@ -216,11 +267,11 @@
  *    mismatch, or a missing version file, refuses to run and shows the reason.
  */
 window.S26_TRUE_TEST_EXPECTED = {
-  build_js: "1ae7154b7dcc8db5bc2aba88698a809688cef29a8f143dfa25e1de73423037e3",
+  build_js: "7913f7dfd486521efd57a34bc5f0848261df93658eab4f5bf176a26207e9e640",
   shaders: "ec500033f618ff33400b0cb268f3fbab22467910cfab712630f5cae16e005089",
   keyframes: "2fd0594560659e3179478ed9b0fa5bbde47e2334459f247eeb2a0f90dc47013f",
   seeds: "d849ab1c36af7095ee6560c8e8d0917c4bd325284769eca76530f1db2b7ab298",
-  version_file: "83659ff85ef2686769ea311f82a621fa42547250dda49c8318bb59bede8e1ee1",
+  version_file: "9b95b166a61b5ab2f401400e3e423145b5a02b9d81ba5d33d0005caa64d5847a",
   bridge_host: "1d204889572bd714c8cc4ed712af84a8d3914213253b1df793a4fc1f7556b527",
   bridge_script: "6a0a3a7dc05b915bf4068841e4a892bf704deca01ced15767513288f56fa87ca",
   bridge_source: "f94de77b23a4899f1031d67005c388291beaa2386175db985ee08671d8c64d5e"

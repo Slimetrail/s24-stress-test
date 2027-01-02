@@ -28,7 +28,7 @@
   // CENTRALIZED CONFIG BLOCK (all thresholds & constants in one place)
   // ==========================================================================
   const CONFIG = {
-    BUILD_ID: 's26-true-test-v0.9.1',
+    BUILD_ID: 's26-true-test-v0.9.2',
     SPEC_SHA256: '088c05218d99f0267e72730bbdac21915bd53328b14ccb9393e41c1dbb220d51',
     CREDITS: 'Designed and created by SlimeTrail Productions',
     BRIDGE_PRESET_HASH: 'a9aefc18fc714399',
@@ -1723,7 +1723,8 @@
         preset_hash: this.hash,
         expected_hash: CONFIG.BRIDGE_PRESET_HASH,
         hash_match: this.hash === CONFIG.BRIDGE_PRESET_HASH,
-        load: BRIDGE_LOAD_V111
+        load: BRIDGE_LOAD_V111,
+        bloom_label: BRIDGE_BLOOM_LABEL
       };
     },
     stop() {
@@ -1731,6 +1732,23 @@
       this.frame = null; this.w = null; this.ready = false;
     }
   };
+
+  const BRIDGE_BLOOM_LABEL = "v1.1.1 bridge bloom 2 composites to white (known v1.1.1 bug: unnormalized blur, iterations = level, additive composite); bridge frame is a faithful but whited-out baseline";
+  const NO_WEBGL2_MSG = 'WebGL2 is not available in this browser, so this test cannot start. Open the page in an up-to-date Chrome with hardware acceleration enabled.';
+
+  function detectWebGL2() {
+    try {
+      const tmp = document.createElement('canvas');
+      const g = tmp.getContext('webgl2');
+      if (!g) return { ok: false, gpu: 'WebGL2 unavailable' };
+      const dbg = g.getExtension('WEBGL_debug_renderer_info');
+      const gpu = dbg ? g.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : 'WebGL2 ready';
+      try { const lose = g.getExtension('WEBGL_lose_context'); if (lose) lose.loseContext(); } catch (_) {}
+      return { ok: true, gpu: gpu };
+    } catch (_) {
+      return { ok: false, gpu: 'WebGL2 unavailable' };
+    }
+  }
 
   // ==========================================================================
   // MANIFEST & INTEGRITY SELF-CHECK (Section 8)
@@ -1842,15 +1860,9 @@
       await this.initBattery();
 
       // Quick GPU probe on hidden canvas
-      let gpuStr = 'WebGL2 unavailable';
-      try {
-        const tmp = document.createElement('canvas');
-        const g = tmp.getContext('webgl2');
-        if (g) {
-          const dbg = g.getExtension('WEBGL_debug_renderer_info');
-          gpuStr = dbg ? g.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : 'WebGL2 ready';
-        }
-      } catch (_) {}
+      const glCheck = detectWebGL2();
+      this.webgl2Available = glCheck.ok;
+      const gpuStr = glCheck.gpu;
       this.deviceFp = {
         user_agent: this.browser.user_agent,
         platform: this.browser.platform,
@@ -1926,13 +1938,8 @@
     },
 
     hookUI() {
-      const reloadLatest = () => {
-        const u = new URL(location.href);
-        u.searchParams.set('_r', String(Date.now()));
-        location.replace(u.toString());
-      };
-      $('updateBtn').addEventListener('click', reloadLatest);
-      $('updateBtn2').addEventListener('click', reloadLatest);
+      // Update buttons are bound by the inline script in s26-true-test.html, so they work
+      // even if loading or initializing this file fails.
       $('run1Btn').addEventListener('click', () => this.startRun(1, false));
       $('run2Btn').addEventListener('click', () => this.startRun(2, false));
       $('run3Btn').addEventListener('click', () => this.startRun(3, false));
@@ -1992,6 +1999,7 @@
 
       let blockMsg = '';
       if (this.manifest.mismatch) blockMsg += 'Refusing to run: integrity check failed (' + this.manifest.integrity_problems.join('; ') + '). Tap Update to reload the latest version. ';
+      if (this.webgl2Available === false) blockMsg += NO_WEBGL2_MSG + ' ';
       if (battBlocked) blockMsg += 'Unplug charger and ensure battery >= 80% before starting. ';
       $('blockBanner').style.display = blockMsg ? 'block' : 'none';
       $('blockBanner').textContent = blockMsg;
@@ -3272,6 +3280,18 @@
     // LIFECYCLE: START, RESUME, PAUSE, SUMMARY, ONE-TAP WEB SHARE
     // ========================================================================
     async startRun(runNum, isResume) {
+      if (this.running) return;
+      const glCheck = this.engine && this.engine.gl && !this.engine.gl.isContextLost()
+        ? { ok: true } : detectWebGL2();
+      if (!glCheck.ok) {
+        // Refuse before creating a campaign or discarding saved data.
+        this.webgl2Available = false;
+        this.showScreen('start');
+        await this.refreshStartScreen();
+        $('blockBanner').scrollIntoView({ block: 'center' });
+        return;
+      }
+      this.webgl2Available = true;
       if (this.manifest && this.manifest.mismatch) {
         alert('Refusing to run: integrity check failed (' + this.manifest.integrity_problems.join('; ') + ').');
         return;
@@ -3292,27 +3312,47 @@
         if (!this.campaign) this.campaign = this.newCampaignState();
       }
 
-      this.showScreen('run');
-      if (!this.engine) {
-        this.engine = new BenchEngine($('gl'), $('hud'));
-        this.engine.initGL();
-        this.hookContextLoss($('gl'));
-      }
-      this.engine.unlockAudio();
-      await this.acquireWakeLock();
-      this.running = true;
-
+      let initializing = false;
       try {
+        this.showScreen('run');
+        if (!this.engine) {
+          initializing = true;
+          this.engine = new BenchEngine($('gl'), $('hud'));
+          this.engine.initGL();
+          this.hookContextLoss($('gl'));
+          initializing = false;
+        }
+        this.engine.unlockAudio();
+        await this.acquireWakeLock();
+        this.running = true;
+
         if (runNum === 1) await this.executeRun1(isResume);
         else if (runNum === 2) await this.executeConfirmAndHold('T60');
         else if (runNum === 3) await this.executeConfirmAndHold('T120');
       } catch (err) {
-        await this.logRecord('error', { message: String(err && err.message || err) });
-        await this.pauseAndShow('Error: ' + String(err && err.message || err));
+        const message = String(err && err.message || err);
+        const noWebGL = initializing && /WebGL2 is required/.test(message);
+        if (initializing && this.engine) {
+          try { this.engine.stopWorkers(); } catch (_) {}
+          this.engine = null;
+        }
+        if (noWebGL) this.webgl2Available = false;
+        $('phaseLine').textContent = noWebGL ? NO_WEBGL2_MSG : 'Error: ' + message;
+        try {
+          await this.logRecord('error', { message: message });
+          await this.pauseAndShow(noWebGL ? NO_WEBGL2_MSG : 'Error: ' + message);
+        } catch (saveErr) {
+          this.showScreen('start');
+          const banner = $('blockBanner');
+          banner.style.display = 'block';
+          banner.textContent = (noWebGL ? NO_WEBGL2_MSG : 'The test stopped: ' + message);
+        }
       } finally {
         this.running = false;
-        this.releaseWakeLock();
-        if (this.engine) this.engine.stopWorkers();
+        try { this.releaseWakeLock(); } catch (_) {}
+        if (this.engine) {
+          try { this.engine.stopWorkers(); } catch (_) {}
+        }
       }
     },
 
@@ -3347,7 +3387,12 @@
       cv.addEventListener('webglcontextrestored', () => {
         if (this.engine) {
           this.engine.contextLost = false;
-          this.engine.initGL();
+          try {
+            this.engine.initGL();
+          } catch (err) {
+            this.engine.contextLost = true;
+            $('phaseLine').textContent = 'Graphics could not be restored: ' + String(err && err.message || err);
+          }
         }
       });
     },
@@ -3377,6 +3422,8 @@
         if (cand) return 'Candidate found (pending confirmation & 20-min hold):\nRes ' + cand.res + ' · Lights ' + cand.lights + ' · Content x' + cand.contentMul;
         return 'Not established yet.';
       };
+
+      $('sumBridgeBloom').textContent = BRIDGE_BLOOM_LABEL;
 
       $('bar60Body').textContent = fmtBar(C.bar60, C.candidate_60, null);
       $('bar120Body').textContent = fmtBar(C.bar120, C.candidate_120, C.t120_status);
@@ -3427,7 +3474,12 @@
         flags: cp.flags,
         active_search_ms: Math.round(cp.active_search_ms || 0),
         probe_baseline: cp.probeBaseline,
-        bridge_result: cp.bridgeResult,
+        bridge_result: Object.assign({}, cp.bridgeResult || {}, { bloom_label: BRIDGE_BLOOM_LABEL }),
+        bridge: {
+          preset_hash: CONFIG.BRIDGE_PRESET_HASH,
+          bloom: 2,
+          bloom_label: BRIDGE_BLOOM_LABEL
+        },
         last_climbed_axis: cp.last_climbed_axis || null,
         confirm_step: cp.confirm_step || null,
         auto_restarts: cp.auto_restarts || null,
@@ -3481,5 +3533,17 @@
     }
   };
 
-  window.addEventListener('DOMContentLoaded', () => { App.init(); });
+  window.addEventListener('DOMContentLoaded', () => {
+    App.init().catch((err) => {
+      const banner = $('blockBanner');
+      if (banner) {
+        banner.style.display = 'block';
+        banner.textContent = 'The test could not load: ' + String(err && err.message || err) + '. Tap Update to reload the latest version.';
+      }
+      for (const id of ['run1Btn', 'run2Btn', 'run3Btn', 'resumeBtn', 'restartBtn']) {
+        const b = $(id);
+        if (b) b.disabled = true;
+      }
+    });
+  });
 })();
