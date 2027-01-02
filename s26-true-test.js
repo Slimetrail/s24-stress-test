@@ -45,7 +45,7 @@
   // CENTRALIZED CONFIG BLOCK (all thresholds & constants in one place)
   // ==========================================================================
   const CONFIG = {
-    BUILD_ID: 's26-true-test-v0.9.7',
+    BUILD_ID: 's26-true-test-v0.9.8',
     SPEC_SHA256: '088c05218d99f0267e72730bbdac21915bd53328b14ccb9393e41c1dbb220d51',
     CREDITS: 'Designed and created by SlimeTrail Productions',
     BRIDGE_PRESET_HASH: 'a9aefc18fc714399',
@@ -1265,6 +1265,14 @@
   // ==========================================================================
   // WEBGL2 RENDERER + CONTINUOUS CPU WORKLOAD (Section 1 & Section 5)
   // ==========================================================================
+
+  const GL_CACHE_FIELDS = [
+    'progs', 'meshes', 'terrainMeshes', 'skinMesh', 'boneTex',
+    'fbo', 'bloomFbo', 'shadowFbo', 'probeFbo',
+    'lightTex', 'albedoTex', 'normalTex', 'foliageTex', 'glassTex', 'smokeTex',
+    'particleVao', 'particleBuf', 'pendingTimerQueries', 'probeTimerPrev'
+  ];
+
   class BenchEngine {
     constructor(canvas, hudCanvas) {
       this.cv = canvas;
@@ -1314,7 +1322,329 @@
       this.pendingTimerQueries = [];
       this.logicBodiesRunning = 0;
       this.contextLost = false;
+      this.contextGeneration = 1;
+      this.initializedGeneration = 0;
+      this.contextLossSeq = 0;
+      this.restorePending = false;
+      this.restoreGLErrors = [];
+      this.rebuildingContext = false;
+      this.probeTimerPrev = null;
+      this.installContextTracking();
     }
+
+    installContextTracking() {
+      this.glCacheGenerations = {};
+      this.glHandleGenerations = new WeakMap();
+      this.glAttachedHandles = new WeakMap();
+      for (const field of GL_CACHE_FIELDS) {
+        let value = this[field] === undefined ? null : this[field];
+        Object.defineProperty(this, field, {
+          configurable: true,
+          enumerable: true,
+          get: () => value,
+          set: (next) => {
+            value = next;
+            if (next == null) delete this.glCacheGenerations[field];
+            else {
+              this.glCacheGenerations[field] = this.contextGeneration;
+              this.tagContextValue(next, new Set());
+            }
+          }
+        });
+      }
+      for (const field of GL_CACHE_FIELDS) {
+        if (this[field] != null) this[field] = this[field];
+      }
+    }
+
+    tagContextHandle(h) {
+      if (h && !this.glHandleGenerations.has(h)) this.glHandleGenerations.set(h, this.contextGeneration);
+      return h;
+    }
+
+    tagContextValue(v, seen) {
+      if (!v || typeof v !== 'object' || seen.has(v)) return;
+      seen.add(v);
+      if (ArrayBuffer.isView(v)) return;
+      const tag = Object.prototype.toString.call(v);
+      if (tag.startsWith('[object WebGL')) {
+        this.tagContextHandle(v);
+        const attached = this.glAttachedHandles.get(v);
+        if (attached) for (const h of attached) this.tagContextValue(h, seen);
+        return;
+      }
+      for (const key of Object.keys(v)) {
+        const child = v[key];
+        if (child && typeof child === 'object') this.tagContextValue(child, seen);
+      }
+      if (!Array.isArray(v) && v.ctxGen === undefined) v.ctxGen = this.contextGeneration;
+    }
+
+    attachContextHandles(owner, handles) {
+      if (!owner) return owner;
+      this.glAttachedHandles.set(owner, handles.map((h) => this.tagContextHandle(h)));
+      return owner;
+    }
+
+    inspectContextResources() {
+      const result = { handles: 0, stale: 0, invalid: 0 };
+      const seen = new Set();
+      const gl = this.gl;
+      const checks = {
+        '[object WebGLBuffer]': 'isBuffer',
+        '[object WebGLFramebuffer]': 'isFramebuffer',
+        '[object WebGLRenderbuffer]': 'isRenderbuffer',
+        '[object WebGLTexture]': 'isTexture',
+        '[object WebGLVertexArrayObject]': 'isVertexArray',
+        '[object WebGLProgram]': 'isProgram',
+        '[object WebGLShader]': 'isShader',
+        '[object WebGLQuery]': 'isQuery'
+      };
+      const walk = (v) => {
+        if (!v || typeof v !== 'object' || seen.has(v) || ArrayBuffer.isView(v)) return;
+        seen.add(v);
+        const tag = Object.prototype.toString.call(v);
+        if (tag.startsWith('[object WebGL')) {
+          result.handles++;
+          if (this.glHandleGenerations.get(v) !== this.contextGeneration) result.stale++;
+          const check = checks[tag];
+          if (check && !gl.isContextLost() && !gl[check](v)) result.invalid++;
+          const attached = this.glAttachedHandles.get(v);
+          if (attached) attached.forEach(walk);
+          return;
+        }
+        if (!Array.isArray(v) && v.ctxGen !== undefined && v.ctxGen !== this.contextGeneration) result.stale++;
+        for (const key of Object.keys(v)) walk(v[key]);
+      };
+      for (const field of GL_CACHE_FIELDS) {
+        const v = this[field];
+        if (v != null && this.glCacheGenerations[field] !== this.contextGeneration) result.stale++;
+        walk(v);
+      }
+      return result;
+    }
+
+    hasStaleContextCaches() {
+      if (this.initializedGeneration && this.initializedGeneration !== this.contextGeneration) return true;
+      for (const field of GL_CACHE_FIELDS) {
+        const gen = this.glCacheGenerations[field];
+        if (gen !== undefined && gen !== this.contextGeneration) return true;
+      }
+      return false;
+    }
+
+    dropStaleContextResources() {
+      let dropped = 0;
+      const seen = new Set();
+      const forget = (v) => {
+        if (!v || typeof v !== 'object' || seen.has(v) || ArrayBuffer.isView(v)) return;
+        seen.add(v);
+        const tag = Object.prototype.toString.call(v);
+        if (tag.startsWith('[object WebGL')) {
+          if (this.glHandleGenerations.get(v) !== this.contextGeneration) dropped++;
+          const attached = this.glAttachedHandles.get(v);
+          if (attached) attached.forEach(forget);
+          return;
+        }
+        for (const key of Object.keys(v)) forget(v[key]);
+      };
+      // Lost-context objects are invalid. Release references only; never delete them.
+      for (const field of GL_CACHE_FIELDS) {
+        const gen = this.glCacheGenerations[field];
+        if (gen === undefined || gen === this.contextGeneration) continue;
+        forget(this[field]);
+        this[field] = field === 'progs' || field === 'meshes' ? {} :
+          (field === 'terrainMeshes' || field === 'pendingTimerQueries' ? [] : null);
+        if (field === 'fbo' || field === 'boneTex' || field === 'particleVao') {
+          if (field === 'boneTex') this.boneTexChars = 0;
+          if (field === 'particleVao') {
+            this.particleCount = 0;
+            this.particleScene = null;
+          }
+        }
+      }
+      return dropped;
+    }
+
+    drainContextErrors() {
+      const errors = [];
+      const gl = this.gl;
+      if (!gl) return errors;
+      for (let i = 0; i < 32; i++) {
+        const e = gl.getError();
+        if (e === gl.NO_ERROR) break;
+        errors.push(e);
+        if (gl.isContextLost()) break;
+      }
+      return errors;
+    }
+
+    restoreContextResources() {
+      this.restorePending = true;
+      this.contextGeneration++;
+      this.restoreGLErrors = [];
+      this.bloomCollected = [];
+      this.gpuTimeSamplesMs = [];
+      this.bloomGeneration = (this.bloomGeneration || 0) + 1;
+      this.lastFrameCounts = null;
+      this.rebuildCurrentContext();
+    }
+
+    rebuildCurrentContext() {
+      this.rebuildingContext = true;
+      try {
+        this.restoreDroppedHandles = this.dropStaleContextResources();
+        // Also reset cached size keys even if a previous partial rebuild left a cache empty.
+        this.boneTexChars = this.boneTex ? this.boneTexChars : 0;
+        if (!this.particleVao) {
+          this.particleCount = 0;
+          this.particleScene = null;
+        }
+        this.initGL();
+        this.rebuildingContext = false;
+        if (this.appliedS) {
+          this.applySettings(this.appliedS, this.activeScene);
+          if (this.particleVao == null) throw new Error('Particles could not be rebuilt after context restore.');
+        }
+        this.restoreGLErrors = (this.restoreGLErrors || []).concat(this.drainContextErrors());
+      } finally {
+        this.rebuildingContext = false;
+      }
+    }
+
+    ensureCurrentContext() {
+      if (this.rebuildingContext || !this.gl || this.contextLost || this.gl.isContextLost()) return;
+      if (this.hasStaleContextCaches()) {
+        this.restorePending = true;
+        this.rebuildCurrentContext();
+      }
+    }
+
+    sampleRestoredFrame() {
+      const gl = this.gl;
+      const prevRead = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
+      const prevPack = gl.getParameter(gl.PIXEL_PACK_BUFFER_BINDING);
+      const prevAlign = gl.getParameter(gl.PACK_ALIGNMENT);
+      const samples = [];
+      try {
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+        gl.pixelStorei(gl.PACK_ALIGNMENT, 4);
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.fbo.resolveFbo);
+        const px = new Uint8Array(4);
+        for (let y = 0; y < 16; y++) {
+          for (let x = 0; x < 16; x++) {
+            const sx = Math.min(this.fbo.w - 1, Math.floor((x + 0.5) * this.fbo.w / 16));
+            const sy = Math.min(this.fbo.h - 1, Math.floor((y + 0.5) * this.fbo.h / 16));
+            gl.readPixels(sx, sy, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+            samples.push(px[0], px[1], px[2]);
+          }
+        }
+      } finally {
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, prevRead && !this.contextLost && this.fbo ? prevRead : null);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, prevPack && !this.contextLost ? prevPack : null);
+        gl.pixelStorei(gl.PACK_ALIGNMENT, prevAlign || 4);
+      }
+      return samples;
+    }
+
+    async verifyRestoredContext(sceneId, S) {
+      const scene = sceneId === 'BRIDGE' ? (this.activeScene === 'BRIDGE' || !this.activeScene ? 'A' : this.activeScene) : sceneId;
+      const generation = this.contextGeneration;
+      const lossSeq = this.contextLossSeq;
+      const failures = [];
+      const result = {
+        ok: false, scene: scene, context_generation: generation,
+        sample_grid: '16x16', source: 'resolved_fbo',
+        dropped_handles: this.restoreDroppedHandles || 0,
+        gl_error: 0, gl_errors: []
+      };
+      const changedContext = () => this.contextLost || !this.gl || this.gl.isContextLost() ||
+        this.contextGeneration !== generation || this.contextLossSeq !== lossSeq;
+      try {
+        if (changedContext()) throw new Error('WebGL context lost during restore verification.');
+        this.ensureCurrentContext();
+        this.applySettings(S, scene);
+        const firstFrame = this.renderSceneFrame(scene, S, 0, 'restore check');
+        if (!firstFrame) throw new Error('No frame rendered after context restore.');
+        const first = this.sampleRestoredFrame();
+
+        for (let i = 0; i < 3; i++) {
+          await new Promise((resolve) => {
+            let done = false;
+            const finish = () => {
+              if (done) return;
+              done = true;
+              clearTimeout(timer);
+              resolve();
+            };
+            const timer = setTimeout(finish, 100);
+            requestAnimationFrame(finish);
+          });
+          if (changedContext()) throw new Error('WebGL context lost during restore verification.');
+        }
+        const secondFrame = this.renderSceneFrame(scene, S, 3.5, 'restore check');
+        if (!secondFrame) throw new Error('No second frame rendered after context restore.');
+        const second = this.sampleRestoredFrame();
+
+        const stats = (a) => {
+          const n = a.length / 3;
+          let variance = 0;
+          for (let c = 0; c < 3; c++) {
+            let sum = 0, sumSq = 0;
+            for (let i = c; i < a.length; i += 3) {
+              sum += a[i];
+              sumSq += a[i] * a[i];
+            }
+            const mean = sum / n;
+            variance += Math.max(0, sumSq / n - mean * mean) / 3;
+          }
+          return variance;
+        };
+        let changed = 0;
+        let diff = 0;
+        const n = 256;
+        for (let i = 0; i < n; i++) {
+          let max = 0;
+          for (let c = 0; c < 3; c++) {
+            const d = Math.abs(first[i * 3 + c] - second[i * 3 + c]);
+            diff += d;
+            if (d > max) max = d;
+          }
+          if (max > 2) changed++;
+        }
+        result.variance_first = rn(stats(first), 100);
+        result.variance_second = rn(stats(second), 100);
+        result.changed_pixels = changed;
+        result.sample_pixels = n;
+        result.mean_abs_diff = rn(diff / (n * 3), 100);
+        result.min_variance = 4;
+        result.min_changed_pixels = 4;
+        result.resources = this.inspectContextResources();
+
+        if (result.variance_first <= result.min_variance || result.variance_second <= result.min_variance) {
+          failures.push('uniform_frame');
+        }
+        if (result.changed_pixels < result.min_changed_pixels) failures.push('frozen_frame');
+        if (result.resources.stale || result.resources.invalid) failures.push('invalid_or_stale_gl_resources');
+      } catch (err) {
+        failures.push('restore_verification_error');
+        result.error = String(err && err.message || err);
+      }
+      const errors = (this.restoreGLErrors || []).slice();
+      if (this.gl) errors.push(...this.drainContextErrors());
+      result.gl_errors = errors;
+      result.gl_error = errors.length ? errors[0] : 0;
+      if (errors.length) failures.push('gl_error');
+      if (changedContext()) failures.push('context_lost');
+      result.failures = failures;
+      result.ok = failures.length === 0;
+      if (result.ok) {
+        this.restorePending = false;
+        this.restoreGLErrors = [];
+      }
+      return result;
+    }
+
 
     initGL() {
       const gl = this.cv.getContext('webgl2', {
@@ -1324,6 +1654,7 @@
       });
       if (!gl) throw new Error('WebGL2 is required and not available in this browser.');
       this.gl = gl;
+      if (this.initializedGeneration && this.hasStaleContextCaches()) this.dropStaleContextResources();
       const dbg = gl.getExtension('WEBGL_debug_renderer_info');
       this.gpuName = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : 'not measured';
       this.extTimer = gl.getExtension('EXT_disjoint_timer_query_webgl2');
@@ -1355,14 +1686,20 @@
       this.progs.post = this.compileProgram(SHADERS.postVS, SHADERS.postFS);
       this.progs.bloomBright = this.compileProgram(SHADERS.postVS, SHADERS.bloomBrightFS);
       this.progs.bloomBlur = this.compileProgram(SHADERS.postVS, SHADERS.bloomBlurFS);
-      this.bloomFbo = null;
-      this.pendingTimerQueries = [];
       this.progs.probe = this.compileProgram(SHADERS.postVS, SHADERS.probeFS);
 
       this.buildSceneLayouts();
       this.buildMeshes();
       this.buildTextures();
       this.buildProbeFBO();
+      // Programs are assigned into the existing progs object rather than replacing it.
+      this.progs = this.progs;
+      for (const field of GL_CACHE_FIELDS) {
+        if (this[field] != null && this.glCacheGenerations[field] === undefined) {
+          this[field] = this[field];
+        }
+      }
+      this.initializedGeneration = this.contextGeneration;
       this.startSyntheticInput();
     }
 
@@ -1378,8 +1715,11 @@
         return s;
       };
       const p = gl.createProgram();
-      gl.attachShader(p, mk(gl.VERTEX_SHADER, vsSrc));
-      gl.attachShader(p, mk(gl.FRAGMENT_SHADER, fsSrc));
+      const vs = mk(gl.VERTEX_SHADER, vsSrc);
+      const fs = mk(gl.FRAGMENT_SHADER, fsSrc);
+      this.attachContextHandles(p, [vs, fs]);
+      gl.attachShader(p, vs);
+      gl.attachShader(p, fs);
       gl.linkProgram(p);
       if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
         throw new Error('Program link failed: ' + gl.getProgramInfoLog(p));
@@ -1401,7 +1741,8 @@
       gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 32, 12);
       gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 32, 24);
       gl.bindVertexArray(null);
-      return { vao, indexCount: data.indices.length, tris: data.tris };
+      this.attachContextHandles(vao, [vbo, ebo]);
+      return { vao, indexCount: data.indices.length, tris: data.tris, ctxGen: this.contextGeneration };
     }
 
     buildMeshes() {
@@ -1466,7 +1807,8 @@
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ebo);
       gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, sd.indices, gl.STATIC_DRAW);
       gl.bindVertexArray(null);
-      this.skinMesh = { vao, indexCount: sd.indices.length, tris: sd.tris };
+      this.attachContextHandles(vao, [vbo, jbo, wbo, ebo]);
+      this.skinMesh = { vao, indexCount: sd.indices.length, tris: sd.tris, ctxGen: this.contextGeneration };
       this.boneTex = null;
       this.boneTexChars = 0;
     }
@@ -1475,6 +1817,10 @@
       const gl = this.gl;
       const SC = window.S26TrueTestScenes;
       const n = Math.max(6, numChars);
+      if (this.boneTex && this.glCacheGenerations.boneTex !== this.contextGeneration) {
+        this.boneTex = null;
+        this.boneTexChars = 0;
+      }
       if (this.boneTex && this.boneTexChars === n) return;
       if (this.boneTex) gl.deleteTexture(this.boneTex);
       const nb = SC.SKEL.length;
@@ -1625,7 +1971,7 @@
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
       this.checkFBO(fbo, 'probe');
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      this.probeFbo = { fbo, tex, size: sz };
+      this.probeFbo = { fbo, tex, size: sz, ctxGen: this.contextGeneration };
     }
 
     buildSceneLayouts() {
@@ -1637,6 +1983,7 @@
     }
 
     ensureFBOs(S) {
+      this.ensureCurrentContext();
       const gl = this.gl;
       if (this.fboError) throw this.fboError;
       const previousBufferInfo = this.bufferInfo;
@@ -1702,6 +2049,8 @@
       }
 
       const samples = useMSAA ? Math.min(S.msaa, this.maxSamples) : 0;
+      if (this.fbo && this.fbo.ctxGen !== this.contextGeneration) this.fbo = null;
+      if (this.shadowFbo && this.shadowFbo.ctxGen !== this.contextGeneration) this.shadowFbo = null;
       if (!this.fbo || this.fbo.w !== bufW || this.fbo.h !== bufH || this.fbo.samples !== samples) {
         if (this.fbo) {
           gl.deleteFramebuffer(this.fbo.msaaFbo);
@@ -1736,7 +2085,7 @@
         gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, colorTex, 0);
         this.checkFBO(resolveFbo, 'resolve');
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        this.fbo = { msaaFbo, resolveFbo, colorRb, depthRb, colorTex, w: bufW, h: bufH, samples };
+        this.fbo = { msaaFbo, resolveFbo, colorRb, depthRb, colorTex, w: bufW, h: bufH, samples, ctxGen: this.contextGeneration };
       }
 
       const shSize = Math.min(requestedShadow, auxLimit);
@@ -1757,7 +2106,7 @@
         gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, tex, 0);
         this.checkFBO(fbo, 'shadow');
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        this.shadowFbo = { fbo, tex, size: shSize };
+        this.shadowFbo = { fbo, tex, size: shSize, ctxGen: this.contextGeneration };
       }
       if (this.onBufferChange && (canvasResized || !previousBufferInfo ||
           canonicalJson(previousBufferInfo) !== canonicalJson(this.bufferInfo))) {
@@ -1771,6 +2120,12 @@
       const SC = window.S26TrueTestScenes;
       const sc = sceneId || this.activeScene || 'A';
       const target = QUICK_MODE ? Math.min(count, 600) : count;
+      if (this.particleVao && this.glCacheGenerations.particleVao !== this.contextGeneration) {
+        this.particleVao = null;
+        this.particleBuf = null;
+        this.particleCount = 0;
+        this.particleScene = null;
+      }
       if (this.particleVao && this.particleCount === target && this.particleScene === sc) return;
       if (this.particleVao) {
         gl.deleteVertexArray(this.particleVao);
@@ -1899,6 +2254,7 @@
       if (this.fboError) throw this.fboError;
       const w = Math.max(1, Math.ceil(this.fbo.w / 2));
       const h = Math.max(1, Math.ceil(this.fbo.h / 2));
+      if (this.bloomFbo && this.bloomFbo.ctxGen !== this.contextGeneration) this.bloomFbo = null;
       if (this.bloomFbo && this.bloomFbo.w === w && this.bloomFbo.h === h) return;
       if (this.bloomFbo) {
         for (const t of this.bloomFbo.targets) {
@@ -1924,7 +2280,7 @@
         if (FORCE_INCOMPLETE_FBO === 'bloom' + i) this.checkFBO(fbo, 'bloom' + i);
         targets.push({ fbo, tex });
       }
-      this.bloomFbo = { w, h, targets };
+      this.bloomFbo = { w, h, targets, ctxGen: this.contextGeneration };
     }
 
     renderBloom(level) {
@@ -1978,6 +2334,10 @@
       if (!this.bloomCollected) this.bloomCollected = [];
       while (this.pendingTimerQueries.length) {
         const item = this.pendingTimerQueries[0];
+        if (item.ctxGen !== this.contextGeneration) {
+          this.pendingTimerQueries.shift(); // stale queries belonged to a lost context
+          continue;
+        }
         const last = item.parts[item.parts.length - 1].q;
         const avail = gl.getQueryParameter(last, gl.QUERY_RESULT_AVAILABLE);
         const disjoint = gl.getParameter(this.extTimer.GPU_DISJOINT_EXT);
@@ -2008,6 +2368,7 @@
       const SC = window.S26TrueTestScenes;
       if (this.fboError) throw this.fboError;
       if (!gl || this.contextLost) return null;
+      this.ensureCurrentContext();
 
       this.harvestTimerQueries();
 
@@ -2430,6 +2791,7 @@
         timerItem = {
           level: S.bloom || 0,
           generation: this.bloomGeneration || 0,
+          ctxGen: this.contextGeneration,
           parts: [{ q: timerQ, bloom: false }]
         };
       }
@@ -2472,6 +2834,7 @@
 
       if (timerQ) {
         gl.endQuery(this.extTimer.TIME_ELAPSED_EXT);
+        this.tagContextValue(timerItem, new Set());
         this.pendingTimerQueries.push(timerItem);
       }
 
@@ -2532,6 +2895,7 @@
       const gl = this.gl;
       if (this.fboError) throw this.fboError;
       if (!gl || this.contextLost) return { gpu_ms: null, cpu_ms: null };
+      this.ensureCurrentContext();
       if (this.probeFbo) this.checkFBO(this.probeFbo.fbo, 'probe');
 
       // 1) Drain queue (discarded)
@@ -3494,6 +3858,13 @@
         stage: C.stage || null, attempt: attempt
       };
 
+      const contextSeqAtStart = this.engine.contextLossSeq;
+      const startedInRestoreWindow = !!(this.engine.contextLost || this.engine.restorePending ||
+        (this.engine.gl && this.engine.gl.isContextLost()));
+      const inRestoreWindow = () => startedInRestoreWindow || this.engine.contextLost ||
+        this.engine.restorePending || this.engine.contextLossSeq !== contextSeqAtStart ||
+        !!(this.engine.gl && this.engine.gl.isContextLost());
+
       // Capture external events from the moment this attempt begins, including bridge startup.
       this.externalEventQueue = [];
       const T = CONFIG.TIMING;
@@ -3540,6 +3911,76 @@
         return e ? e.kind : 'external_interruption';
       };
 
+      const discardRestoreWindow = async (phaseOverride, originalRecordHash) => {
+        const lostPhase = phaseOverride || state.phase;
+        this.activeLoopInterrupt = null;
+        state.phase = 'restore_check';
+        const lostAt = performance.now();
+        let restored = false;
+        while (performance.now() - lostAt < T.ctxRestoreTimeoutMs) {
+          if (!this.engine.contextLost && this.engine.gl && !this.engine.gl.isContextLost()) {
+            restored = true;
+            break;
+          }
+          if (this.stopRequested) break;
+          await new Promise((r) => setTimeout(r, 200));
+        }
+        let check = null;
+        if (restored && !this.stopRequested) {
+          try {
+            check = await this.engine.verifyRestoredContext(isBridge ? 'BRIDGE' : sceneId, S);
+          } finally {
+            this.syncDeviceLimits();
+          }
+          await this.logRecord('context_restore_check', Object.assign({}, meta, {
+            scored: false, discarded: false, check: check
+          }));
+          restored = !this.engine.contextLost && !!this.engine.gl && !this.engine.gl.isContextLost();
+        }
+
+        const ok = !!(check && check.ok && !this.engine.restorePending);
+        const retryAgain = !!(check && !check.ok && check.failures.includes('context_lost'));
+        const reason = restored && check && !check.ok && !retryAgain ? 'context_restore_check_failed' : 'context_restore_window';
+        const info = {
+          phase: lostPhase,
+          context_lost: true,
+          context_restored: restored,
+          context_restore: true,
+          context_restore_verified: ok,
+          context_restore_retry: ok || retryAgain,
+          context_restore_failed: !ok && !this.stopRequested && !retryAgain,
+          interrupted: true,
+          verdict: 'discarded',
+          external_events: this.externalEventQueue.slice(),
+          restore_check: check
+        };
+        if (originalRecordHash) {
+          info.original_record_hash = originalRecordHash;
+          info.original_loop_discarded = true;
+        }
+        if (this.stopRequested) {
+          await discard('context_restore_window', Object.assign({}, info, {
+            interrupted: false, stopped: true, context_restore_retry: false, context_restore_failed: false
+          }));
+          return { aborted: true, discarded: true, scored: false };
+        }
+        const d = await discard(reason, info);
+        return d;
+      };
+
+      if (inRestoreWindow() && !this.stopRequested) {
+        if (isBridge) {
+          // Preserve the bridge integrity check before discarding a bridge loop.
+          const bi = await Bridge.start();
+          if (!bi.hash_match) {
+            await this.logRecord('bridge_hash_mismatch', bi);
+            await discard('bridge_hash_mismatch', { bridge: bi });
+            return { aborted: true, bridge_hash_mismatch: true, bridge: bi, discarded: true, scored: false };
+          }
+        }
+        return await discardRestoreWindow('start');
+      }
+
       if (isBridge) {
         const bi = await Bridge.start();
         if (!bi.hash_match) {
@@ -3550,6 +3991,9 @@
       } else {
         try {
           this.engine.applySettings(S, sceneId);
+        } catch (err) {
+          if (inRestoreWindow() && !this.stopRequested) return await discardRestoreWindow('start');
+          throw err;
         } finally {
           this.syncDeviceLimits();
         }
@@ -3616,6 +4060,7 @@
         };
         requestAnimationFrame(step);
       });
+      if (inRestoreWindow() && !this.stopRequested) return await discardRestoreWindow('settle');
       if (loopError) throw loopError;
 
       if (this.stopRequested) {
@@ -3677,7 +4122,7 @@
         };
         const stepInner = (now) => {
           if (this.stopRequested) { resolve(); return; }
-          if (this.engine.contextLost) { ctxLost = true; resolve(); return; }
+          if (inRestoreWindow()) { ctxLost = true; resolve(); return; }
 
           // Check DPR / drawing-buffer change (Section 2 interruption)
           const curSig = this.engine.cv.width + 'x' + this.engine.cv.height + '@' + (window.devicePixelRatio || 1);
@@ -3742,40 +4187,12 @@
         };
         requestAnimationFrame(step);
       });
+      if ((ctxLost || inRestoreWindow()) && !this.stopRequested) return await discardRestoreWindow();
       if (loopError) throw loopError;
 
       if (this.stopRequested) {
         await discard(this.externalEventQueue.length ? eventReason() : 'user_stopped', { stopped: true });
         return { aborted: true, discarded: true, scored: false };
-      }
-
-      // WebGL context loss handling (Section 2)
-      if (ctxLost) {
-        const lostAt = performance.now();
-        // Context loss: external events up to 2 s after the loss explain it (Section 2).
-        // Keep waiting up to 10 s for restoration either way.
-        let restored = false;
-        while (performance.now() - lostAt < T.ctxRestoreTimeoutMs) {
-          if (!this.engine.contextLost) { restored = true; break; }
-          await new Promise((r) => setTimeout(r, 200));
-        }
-        const explaining = this.externalEventQueue.filter((e) => e.t <= lostAt + T.ctxExtWindowMs);
-        const hadExt = explaining.length > 0;
-        if (hadExt) {
-          return await discard('webgl_context_lost_external', {
-            context_lost: true, context_restored: restored,
-            external_events: this.externalEventQueue.slice()
-          }, { interrupted: true });
-        }
-        // No external cause: this remains a failure of the rung. Keep the attempt.
-        state.saved = true;
-        const failRec = makeRecord('webgl_context_lost', {
-          context_lost: true, context_restored: restored, interrupted: false,
-          discarded: false, scored: true, verdict: 'fail', t60: null, t120: null
-        });
-        failRec.phase = state.phase;
-        const saved = await this.logRecord('scene_loop_context_lost', failRec);
-        return Object.assign({}, failRec, { record_hash: saved.record_hash });
       }
 
       if (this.externalEventQueue.length) {
@@ -3883,8 +4300,12 @@
       if (!isBridge) {
         loopRec.bloom_timing = this.collectBloomTiming(S.bloom || 0);
       }
+      if (inRestoreWindow()) return await discardRestoreWindow();
       state.saved = true;
       const savedLoop = await this.logRecord('scene_loop', loopRec);
+      if (inRestoreWindow()) {
+        return await discardRestoreWindow('save', savedLoop.record_hash);
+      }
       return Object.assign({}, loopRec, { record_hash: savedLoop.record_hash, settle_intervals: settleIvs.slice() });
     },
 
@@ -4091,6 +4512,25 @@
             return { pause: true, pauseReason: 'Charger plugged in; unplug and tap Resume.' };
           }
 
+          if (loopRes.context_restore) {
+            C.active_loop = null;
+            if (!loopRes.context_restore_retry) {
+              await this.saveCheckpointNow();
+              return { pause: true, pauseReason: loopRes.context_restored
+                ? 'WebGL context restore verification failed; no loop was scored.'
+                : 'WebGL context lost and did not restore within 10 s.' };
+            }
+            P.contextRestoreRetries = (P.contextRestoreRetries || 0) + 1;
+            if (P.contextRestoreRetries > CONFIG.TIMING.maxInterruptsPerRung) {
+              const failure = { inconclusive: true, reason: 'too_many_interruptions', sceneResults };
+              P.terminal = clone(failure);
+              await this.saveCheckpointNow();
+              return failure;
+            }
+            await this.saveCheckpointNow();
+            continue; // rerun the same scene after a verified restore
+          }
+
           // WebGL context loss without restore -> save & pause
           if (loopRes.context_lost && !loopRes.context_restored) {
             return { pause: true, pauseReason: 'WebGL context lost and did not restore within 10 s.' };
@@ -4264,7 +4704,16 @@
         const bridgeLoops = C.bridge_progress || [];
         for (let i = bridgeLoops.length; i < CONFIG.TIMING.bridgeLoops; i++) {
           if (this.stopRequested) return this.pauseAndShow('Stopped during bridge run.');
-          const r = await this.runSceneLoop('BRIDGE', CONFIG.PRESET, 'Bridge ' + (i + 1) + '/' + CONFIG.TIMING.bridgeLoops);
+          let r = await this.runSceneLoop('BRIDGE', CONFIG.PRESET, 'Bridge ' + (i + 1) + '/' + CONFIG.TIMING.bridgeLoops);
+          let bridgeRestoreRetries = 0;
+          while (r.context_restore && !r.aborted) {
+            if (!r.context_restore_retry || bridgeRestoreRetries >= CONFIG.TIMING.maxInterruptsPerRung ||
+                (r.external_events && r.external_events.some((e) => e.kind === 'charging_started'))) {
+              return this.pauseAndShow('WebGL context restore interrupted the bridge run; no loop was scored.');
+            }
+            bridgeRestoreRetries++;
+            r = await this.runSceneLoop('BRIDGE', CONFIG.PRESET, 'Bridge ' + (i + 1) + '/' + CONFIG.TIMING.bridgeLoops);
+          }
           if (r.aborted && !r.bridge_hash_mismatch) return this.pauseAndShow('Stopped during bridge run.');
           const n = r.intervals ? r.intervals.length : 0;
           const scored = !r.discarded && !r.interrupted && r.scored !== false && n >= CONFIG.BRIDGE_MIN_INTERVALS && n > 0 && !!(r.t60 || r.t120);
@@ -5444,8 +5893,13 @@
     hookContextLoss(cv) {
       cv.addEventListener('webglcontextlost', (e) => {
         e.preventDefault();
-        if (this.engine) this.engine.contextLost = true;
-        if (this.activeLoopInterrupt && this.activeLoopState && this.activeLoopState.phase === 'scored') {
+        if (this.engine) {
+          this.engine.contextLost = true;
+          this.engine.restorePending = true;
+          this.engine.contextLossSeq++;
+        }
+        if (this.activeLoopInterrupt && this.activeLoopState &&
+            (this.activeLoopState.phase === 'scored' || this.activeLoopState.phase === 'settle')) {
           this.activeLoopInterrupt();
         }
       });
@@ -5453,7 +5907,7 @@
         if (this.engine) {
           this.engine.contextLost = false;
           try {
-            this.engine.initGL();
+            this.engine.restoreContextResources();
           } catch (err) {
             this.engine.contextLost = true;
             $('phaseLine').textContent = 'Graphics could not be restored: ' + String(err && err.message || err);
