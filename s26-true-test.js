@@ -25,12 +25,27 @@
   const QUICK_STEP_CAP = FORCE_FAIL_AXIS ? 14 : 3;
   // Quick-only: bridgetimeout=1 forces the bridge loop to time out.
   const FORCE_BRIDGE_TIMEOUT = QUICK_MODE && qs.get('bridgetimeout') === '1';
+  // Quick-only framebuffer guard hooks (ignored unless ?quick=1):
+  //   forcemaxsize=N       -> lower renderbuffer, texture and viewport limits to N;
+  //                           use the full-mode requested size (css × DPR × res) to exercise the cap
+  //   forcemaxsamples=N    -> lower MAX_SAMPLES to N and exercise MSAA even in quick mode
+  //   forceincompletefbo=1 -> report the main MSAA FBO incomplete; also accepts main, resolve,
+  //                           shadow, bloom0, bloom1, probe or post
+  const quickLimit = (name, min) => {
+    if (!QUICK_MODE || !qs.has(name)) return null;
+    const v = Number(qs.get(name));
+    return Number.isInteger(v) && v >= min ? v : null;
+  };
+  const FORCE_MAX_SIZE = quickLimit('forcemaxsize', 1);
+  const FORCE_MAX_SAMPLES = quickLimit('forcemaxsamples', 0);
+  const FORCE_INCOMPLETE_FBO = QUICK_MODE && qs.get('forceincompletefbo') && qs.get('forceincompletefbo') !== '0'
+    ? (qs.get('forceincompletefbo') === '1' ? 'main' : qs.get('forceincompletefbo')) : null;
 
   // ==========================================================================
   // CENTRALIZED CONFIG BLOCK (all thresholds & constants in one place)
   // ==========================================================================
   const CONFIG = {
-    BUILD_ID: 's26-true-test-v0.9.5',
+    BUILD_ID: 's26-true-test-v0.9.6',
     SPEC_SHA256: '088c05218d99f0267e72730bbdac21915bd53328b14ccb9393e41c1dbb220d51',
     CREDITS: 'Designed and created by SlimeTrail Productions',
     BRIDGE_PRESET_HASH: 'a9aefc18fc714399',
@@ -1315,6 +1330,22 @@
       this.extAniso = gl.getExtension('EXT_texture_filter_anisotropic');
       this.maxSamples = gl.getParameter(gl.MAX_SAMPLES) || 0;
       this.maxTexSize = gl.getParameter(gl.MAX_TEXTURE_SIZE) || 2048;
+      this.maxRenderbufferSize = gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) || 2048;
+      const viewportDims = gl.getParameter(gl.MAX_VIEWPORT_DIMS);
+      this.maxViewportDims = viewportDims ? [viewportDims[0], viewportDims[1]] : [this.maxTexSize, this.maxTexSize];
+      this.nativeDeviceLimits = {
+        MAX_RENDERBUFFER_SIZE: this.maxRenderbufferSize,
+        MAX_TEXTURE_SIZE: this.maxTexSize,
+        MAX_VIEWPORT_DIMS: this.maxViewportDims.slice(),
+        MAX_SAMPLES: this.maxSamples
+      };
+      if (FORCE_MAX_SIZE !== null) {
+        this.maxRenderbufferSize = Math.min(this.maxRenderbufferSize, FORCE_MAX_SIZE);
+        this.maxTexSize = Math.min(this.maxTexSize, FORCE_MAX_SIZE);
+        this.maxViewportDims = this.maxViewportDims.map((v) => Math.min(v, FORCE_MAX_SIZE));
+      }
+      if (FORCE_MAX_SAMPLES !== null) this.maxSamples = Math.min(this.maxSamples, FORCE_MAX_SAMPLES);
+      this.fboError = null;
 
       this.progs.scene = this.compileProgram(SHADERS.sceneVS, SHADERS.sceneFS);
       this.progs.skin = this.compileProgram(SHADERS.skinVS, SHADERS.sceneFS);
@@ -1500,9 +1531,91 @@
       this.lightTex = ltex;
     }
 
+    deviceLimitInfo() {
+      return {
+        MAX_RENDERBUFFER_SIZE: this.maxRenderbufferSize,
+        MAX_TEXTURE_SIZE: this.maxTexSize,
+        MAX_VIEWPORT_DIMS: this.maxViewportDims.slice(),
+        MAX_SAMPLES: this.maxSamples,
+        limit: Math.min(this.maxRenderbufferSize, this.maxTexSize)
+      };
+    }
+
+    auxiliaryFBOLimit() {
+      return Math.max(1, Math.min(this.maxRenderbufferSize, this.maxTexSize, this.maxViewportDims[0], this.maxViewportDims[1]));
+    }
+
+    checkFBO(fbo, name, isDefault) {
+      const gl = this.gl;
+      const prevDraw = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING);
+      const prevRead = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
+      let status = 0;
+      try {
+        if (fbo || isDefault) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, fbo || null);
+          status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+        }
+        if (FORCE_INCOMPLETE_FBO === name) status = gl.FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
+      } finally {
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, prevDraw);
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, prevRead);
+      }
+      if (status !== gl.FRAMEBUFFER_COMPLETE) {
+        const names = {
+          main: 'main MSAA', resolve: 'resolve', shadow: 'shadow',
+          bloom0: 'bloom 0', bloom1: 'bloom 1', probe: 'probe', post: 'post-process'
+        };
+        const label = names[name] || name;
+        const err = new Error('Refusing to run: ' + label + ' framebuffer is incomplete (status 0x' +
+          Number(status || 0).toString(16) + '). No scored frames will be recorded for this attempt, and ladder progress is stopped.');
+        err.code = 'FBO_INCOMPLETE';
+        err.fbo = name;
+        err.fboStatus = status;
+        err.bufferInfo = this.bufferInfo ? clone(this.bufferInfo) : this.deviceLimitInfo();
+        this.fboError = err;
+        throw err;
+      }
+    }
+
+    verifyAllFBOs() {
+      if (this.fboError) throw this.fboError;
+      if (this.contextLost || this.gl.isContextLost()) return;
+      if (this.fbo) {
+        this.checkFBO(this.fbo.msaaFbo, 'main');
+        this.checkFBO(this.fbo.resolveFbo, 'resolve');
+      }
+      if (this.shadowFbo) this.checkFBO(this.shadowFbo.fbo, 'shadow');
+      if (this.probeFbo) this.checkFBO(this.probeFbo.fbo, 'probe');
+      if (this.bloomFbo) {
+        this.bloomFbo.targets.forEach((t, i) => this.checkFBO(t.fbo, 'bloom' + i));
+      }
+      this.checkFBO(null, 'post', true);
+    }
+
+    prepareFBOs(S) {
+      this.ensureFBOs(S);
+      if (S.bloom > 0) {
+        const gl = this.gl;
+        const unit = gl.getParameter(gl.ACTIVE_TEXTURE);
+        const tex = gl.getParameter(gl.TEXTURE_BINDING_2D);
+        const draw = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING);
+        const read = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
+        try {
+          this.ensureBloomFBOs();
+        } finally {
+          gl.activeTexture(unit);
+          gl.bindTexture(gl.TEXTURE_2D, tex);
+          gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, draw);
+          gl.bindFramebuffer(gl.READ_FRAMEBUFFER, read);
+        }
+      }
+      this.verifyAllFBOs();
+    }
+
     buildProbeFBO() {
       const gl = this.gl;
-      const sz = QUICK_MODE ? 128 : 512;
+      this.probeRequestedSize = QUICK_MODE ? 128 : 512;
+      const sz = Math.min(this.probeRequestedSize, this.auxiliaryFBOLimit());
       const fbo = gl.createFramebuffer();
       const tex = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, tex);
@@ -1510,6 +1623,7 @@
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
       gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      this.checkFBO(fbo, 'probe');
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       this.probeFbo = { fbo, tex, size: sz };
     }
@@ -1524,13 +1638,56 @@
 
     ensureFBOs(S) {
       const gl = this.gl;
+      if (this.fboError) throw this.fboError;
       const dpr = window.devicePixelRatio || 1;
       const cssW = Math.max(320, window.innerWidth || 412);
       const cssH = Math.max(320, window.innerHeight || 915);
-      const fullW = QUICK_MODE ? 320 : Math.round(cssW * dpr);
-      const fullH = QUICK_MODE ? 180 : Math.round(cssH * dpr);
-      const bufW = Math.max(64, Math.round(fullW * S.res));
-      const bufH = Math.max(64, Math.round(fullH * S.res));
+      const fixedQuickSize = QUICK_MODE && FORCE_MAX_SIZE === null;
+      const fullW = fixedQuickSize ? 320 : Math.round(cssW * dpr);
+      const fullH = fixedQuickSize ? 180 : Math.round(cssH * dpr);
+      const requestedW = Math.max(64, Math.round(fullW * S.res));
+      const requestedH = Math.max(64, Math.round(fullH * S.res));
+      const rawW = (fixedQuickSize ? 320 : cssW * dpr) * S.res;
+      const rawH = (fixedQuickSize ? 180 : cssH * dpr) * S.res;
+      const sizeLimit = Math.min(this.maxRenderbufferSize, this.maxTexSize);
+      const maxW = Math.max(1, Math.min(sizeLimit, this.maxViewportDims[0]));
+      const maxH = Math.max(1, Math.min(sizeLimit, this.maxViewportDims[1]));
+      let bufW = requestedW;
+      let bufH = requestedH;
+      const capReasons = [];
+      if (requestedW > maxW || requestedH > maxH || rawW > maxW || rawH > maxH) {
+        const scale = Math.min(1, maxW / requestedW, maxH / requestedH);
+        bufW = Math.max(1, Math.min(maxW, Math.floor(requestedW * scale)));
+        bufH = Math.max(1, Math.min(maxH, Math.floor(requestedH * scale)));
+        capReasons.push('drawing_buffer_size');
+      }
+      const useMSAA = !QUICK_MODE || FORCE_MAX_SAMPLES !== null;
+      const requestedSamples = useMSAA ? S.msaa : 0;
+      if (requestedSamples > this.maxSamples) capReasons.push('msaa_samples');
+      const requestedShadow = QUICK_MODE ? 256 : S.shadows;
+      const auxLimit = this.auxiliaryFBOLimit();
+      if (requestedShadow > auxLimit) capReasons.push('shadow_size');
+      if (this.probeRequestedSize > auxLimit) capReasons.push('probe_size');
+      this.bufferInfo = Object.assign(this.deviceLimitInfo(), {
+        res: S.res,
+        requested_size: { width: requestedW, height: requestedH },
+        actual_size: { width: bufW, height: bufH },
+        requested_msaa: requestedSamples,
+        actual_msaa: useMSAA ? Math.min(S.msaa, this.maxSamples) : 0,
+        requested_shadow_size: requestedShadow,
+        actual_shadow_size: Math.min(requestedShadow, auxLimit),
+        requested_probe_size: this.probeRequestedSize,
+        actual_probe_size: this.probeFbo ? this.probeFbo.size : null,
+        device_limit_capped: capReasons.length > 0,
+        cap_reasons: capReasons,
+        flags: capReasons.length ? ['device_limit_capped', 'lower_bound'] : [],
+        lower_bound: capReasons.length > 0,
+        pass_at_stated_res: capReasons.length === 0
+      });
+      if (FORCE_MAX_SIZE !== null || FORCE_MAX_SAMPLES !== null) {
+        this.bufferInfo.forced_limits = true;
+        this.bufferInfo.native_device_limits = clone(this.nativeDeviceLimits);
+      }
 
       if (this.cv.width !== bufW || this.cv.height !== bufH) {
         this.cv.width = bufW;
@@ -1541,7 +1698,7 @@
         this.hudCv.height = cssH;
       }
 
-      const samples = QUICK_MODE ? 0 : Math.min(S.msaa, this.maxSamples);
+      const samples = useMSAA ? Math.min(S.msaa, this.maxSamples) : 0;
       if (!this.fbo || this.fbo.w !== bufW || this.fbo.h !== bufH || this.fbo.samples !== samples) {
         if (this.fbo) {
           gl.deleteFramebuffer(this.fbo.msaaFbo);
@@ -1562,6 +1719,7 @@
         gl.bindFramebuffer(gl.FRAMEBUFFER, msaaFbo);
         gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, colorRb);
         gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depthRb);
+        this.checkFBO(msaaFbo, 'main');
 
         const resolveFbo = gl.createFramebuffer();
         const colorTex = gl.createTexture();
@@ -1573,11 +1731,12 @@
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
         gl.bindFramebuffer(gl.FRAMEBUFFER, resolveFbo);
         gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, colorTex, 0);
+        this.checkFBO(resolveFbo, 'resolve');
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         this.fbo = { msaaFbo, resolveFbo, colorRb, depthRb, colorTex, w: bufW, h: bufH, samples };
       }
 
-      const shSize = QUICK_MODE ? 256 : Math.min(this.maxTexSize, S.shadows);
+      const shSize = Math.min(requestedShadow, auxLimit);
       if (!this.shadowFbo || this.shadowFbo.size !== shSize) {
         if (this.shadowFbo) {
           gl.deleteFramebuffer(this.shadowFbo.fbo);
@@ -1593,9 +1752,11 @@
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
         gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
         gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, tex, 0);
+        this.checkFBO(fbo, 'shadow');
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         this.shadowFbo = { fbo, tex, size: shSize };
       }
+      this.verifyAllFBOs();
     }
 
     ensureParticles(count, sceneId) {
@@ -1626,7 +1787,7 @@
     applySettings(S, sceneId) {
       this.appliedS = clone(S);
       this.activeScene = sceneId || this.activeScene;
-      this.ensureFBOs(S);
+      this.prepareFBOs(S);
       this.ensureParticles(S.particles, this.activeScene);
 
       // Upload scene lights into RGBA32F texture
@@ -1728,6 +1889,7 @@
 
     ensureBloomFBOs() {
       const gl = this.gl;
+      if (this.fboError) throw this.fboError;
       const w = Math.max(1, Math.ceil(this.fbo.w / 2));
       const h = Math.max(1, Math.ceil(this.fbo.h / 2));
       if (this.bloomFbo && this.bloomFbo.w === w && this.bloomFbo.h === h) return;
@@ -1750,8 +1912,9 @@
         gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
         gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
         if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
-          throw new Error('Bloom framebuffer is incomplete');
+          this.checkFBO(fbo, 'bloom' + i);
         }
+        if (FORCE_INCOMPLETE_FBO === 'bloom' + i) this.checkFBO(fbo, 'bloom' + i);
         targets.push({ fbo, tex });
       }
       this.bloomFbo = { w, h, targets };
@@ -1836,6 +1999,7 @@
     renderSceneFrame(sceneId, S, tSec, hudInfo) {
       const gl = this.gl;
       const SC = window.S26TrueTestScenes;
+      if (this.fboError) throw this.fboError;
       if (!gl || this.contextLost) return null;
 
       this.harvestTimerQueries();
@@ -2359,7 +2523,9 @@
     // Section 5 dedicated ALU probe frame (excluded from loop scoring)
     runProbeFrame() {
       const gl = this.gl;
+      if (this.fboError) throw this.fboError;
       if (!gl || this.contextLost) return { gpu_ms: null, cpu_ms: null };
+      if (this.probeFbo) this.checkFBO(this.probeFbo.fbo, 'probe');
 
       // 1) Drain queue (discarded)
       gl.finish();
@@ -3067,7 +3233,47 @@
       if (!this.campaign.flags.includes(flag)) this.campaign.flags.push(flag);
     },
 
+    syncDeviceLimits() {
+      const C = this.campaign;
+      const info = this.engine && this.engine.bufferInfo;
+      if (!C || !info) return;
+      const D = C.device_limits || { configurations: [], rungs: [] };
+      Object.assign(D, clone(info));
+      const key = canonicalJson(info);
+      if (!D.configurations.some((x) => canonicalJson(x) === key)) D.configurations.push(clone(info));
+      const capped = D.configurations.filter((x) => x.device_limit_capped);
+      D.device_limit_capped = capped.length > 0;
+      D.lower_bound = capped.length > 0;
+      D.pass_at_stated_res = capped.length === 0;
+      D.flags = capped.length ? ['device_limit_capped', 'lower_bound'] : [];
+      if (capped.length) {
+        // Keep the capped configuration as the campaign summary even if a later rung fits.
+        const last = capped[capped.length - 1];
+        Object.assign(D, clone(last));
+        this.addFlag('device_limit_capped');
+        this.addFlag('lower_bound');
+      }
+      C.device_limits = D;
+    },
+
+    deviceLimitFinalResult(C) {
+      const D = C.device_limits || null;
+      const capped = !!(D && D.device_limit_capped);
+      const refused = !!C.fbo_refusal;
+      return Object.assign({}, D ? clone(D) : {}, {
+        configurations: undefined,
+        rungs: D ? clone(D.rungs || []) : [],
+        status: C.status,
+        device_limit_capped: capped,
+        lower_bound: capped || (C.flags || []).includes('lower_bound'),
+        pass_at_stated_res: capped || refused ? false : null,
+        result: refused ? 'refused_incomplete_framebuffer' : (capped ? 'lower_bound' : 'as_stated'),
+        flags: capped ? Array.from(new Set((C.flags || []).concat(['device_limit_capped', 'lower_bound']))) : (C.flags || []).slice()
+      });
+    },
+
     async logRecord(type, data) {
+      this.syncDeviceLimits();
       const linked = Object.assign({}, data);
       const active = this.campaign.active_loop;
       if (active && (type === 'scene_loop' || type === 'scene_loop_discarded' || type === 'scene_loop_context_lost') &&
@@ -3121,6 +3327,7 @@
     },
 
     async saveCheckpointNow(statusOverride) {
+      this.syncDeviceLimits();
       if (statusOverride) this.campaign.status = statusOverride;
       if (this.engine && (this.campaign.bloom_gpu_by_level || (this.engine.bloomCollected && this.engine.bloomCollected.length) || this.engine.pendingTimerQueries.length)) {
         this.collectBloomTiming(this.engine.appliedS ? (this.engine.appliedS.bloom || 0) : 0);
@@ -3330,7 +3537,19 @@
           return { aborted: true, bridge_hash_mismatch: true, bridge: bi, discarded: true, scored: false };
         }
       } else {
-        this.engine.applySettings(S, sceneId);
+        try {
+          this.engine.applySettings(S, sceneId);
+        } finally {
+          this.syncDeviceLimits();
+        }
+      }
+      const loopBufferInfo = !isBridge && this.engine.bufferInfo ? clone(this.engine.bufferInfo) : null;
+      if (loopBufferInfo && loopBufferInfo.device_limit_capped) {
+        if (this.activeRungCap && !this.activeRungCap.buffer) this.activeRungCap.buffer = clone(loopBufferInfo);
+        if (!isBridge && C.rung_progress && C.current_run === 1 && !label.startsWith('Hold ')) {
+          // Persist across a pause/resume of this rung.
+          C.rung_progress.capped_buffer = C.rung_progress.capped_buffer || clone(loopBufferInfo);
+        }
       }
       const streamedBytes = isBridge ? 0 : this.engine.stepStreaming(sceneId);
       this.lastBufSig = this.engine.cv.width + 'x' + this.engine.cv.height + '@' + (window.devicePixelRatio || 1);
@@ -3396,6 +3615,8 @@
         // Handle a context loss during settling through the same context-loss path below.
         settleContextLost = true;
       }
+
+      if (!isBridge) this.engine.verifyAllFBOs();
 
       // 2) Scored 20.0 s loop from t = 0
       $('phaseLine').textContent = label + ' · Scene ' + sceneId + ' (' + CONFIG.SCENES[sceneId].name + ')';
@@ -3566,6 +3787,8 @@
         }, { bridge_insufficient_samples: true });
       }
 
+      if (!isBridge) this.engine.verifyAllFBOs();
+
       // Score both T60 and T120 from the exact same intervals (Section 0)
       let t60 = scoreTarget(intervals, CONFIG.THRESHOLDS.T60, selfFreeze);
       let t120 = scoreTarget(intervals, CONFIG.THRESHOLDS.T120, selfFreeze);
@@ -3620,6 +3843,24 @@
         intervals: intervals.map((x) => rn(x, 100))
       };
 
+      if (!isBridge && loopBufferInfo) {
+        loopRec.buffer = clone(loopBufferInfo);
+        loopRec.device_limit_capped = loopBufferInfo.device_limit_capped;
+        if (loopBufferInfo.device_limit_capped) {
+          loopRec.lower_bound = true;
+          loopRec.pass_at_stated_res = false;
+          loopRec.verdict = 'lower_bound';
+          loopRec.flags = ['device_limit_capped', 'lower_bound'];
+          for (const target of [loopRec.t60, loopRec.t120]) {
+            if (target) {
+              target.device_limit_capped = true;
+              target.lower_bound = true;
+              target.pass_at_stated_res = false;
+              target.result = 'lower_bound';
+            }
+          }
+        }
+      }
       if (isBridge) {
         loopRec.required_intervals = CONFIG.BRIDGE_MIN_INTERVALS;
         loopRec.counts = Bridge.counts();
@@ -3693,6 +3934,78 @@
     // RUNG EVALUATOR (Section 2 Retry + Section 4 Display Switch + Addendum #3)
     // ========================================================================
     async evaluateRung(S, label, activeTargets) {
+      const C = this.campaign;
+      const snapshot = {
+        rungIndex: C.rungIndex,
+        hasProgress: Object.prototype.hasOwnProperty.call(C, 'rung_progress'),
+        progress: C.rung_progress === undefined ? undefined : clone(C.rung_progress),
+        hasConfirm: Object.prototype.hasOwnProperty.call(C, 'confirm_rungs'),
+        confirm: C.confirm_rungs === undefined ? undefined : clone(C.confirm_rungs)
+      };
+      let result;
+      const rungCap = { buffer: null };
+      this.activeRungCap = rungCap;
+      try {
+        result = await this.evaluateRungInner(S, label, activeTargets);
+      } catch (err) {
+        if (err && err.code === 'FBO_INCOMPLETE') {
+          C.rungIndex = snapshot.rungIndex;
+          if (snapshot.hasProgress) C.rung_progress = snapshot.progress;
+          else delete C.rung_progress;
+          if (snapshot.hasConfirm) C.confirm_rungs = snapshot.confirm;
+          else delete C.confirm_rungs;
+        }
+        this.activeRungCap = null;
+        throw err;
+      }
+      this.activeRungCap = null;
+      if (!rungCap.buffer && C.current_run === 1 && C.rung_progress && C.rung_progress.capped_buffer) {
+        rungCap.buffer = C.rung_progress.capped_buffer;
+      }
+      if (!rungCap.buffer && result && result.device_limit_capped && result.buffer) rungCap.buffer = result.buffer;
+      if (result && !result.aborted && !result.pause) {
+        const scenes = Object.values(result.sceneResults || {});
+        const cappedScene = scenes.find((x) => x && x.device_limit_capped) ||
+          (rungCap.buffer ? { buffer: rungCap.buffer } : null);
+        if (cappedScene) {
+          const rungInfo = {
+            device_limit_capped: true,
+            lower_bound: true,
+            pass_at_stated_res: false,
+            verdict: 'lower_bound',
+            flags: ['device_limit_capped', 'lower_bound'],
+            buffer: clone(cappedScene.buffer)
+          };
+          Object.assign(result, clone(rungInfo));
+          if (C.rung_progress && C.rung_progress.terminal) Object.assign(C.rung_progress.terminal, clone(rungInfo));
+          if (C.confirm_rungs) {
+            for (const cr of C.confirm_rungs) {
+              if (cr.terminal && Object.values(cr.terminal.sceneResults || {}).some((x) => x && x.device_limit_capped)) {
+                Object.assign(cr.terminal, clone({
+                  device_limit_capped: true, lower_bound: true, pass_at_stated_res: false,
+                  verdict: 'lower_bound', flags: ['device_limit_capped', 'lower_bound'],
+                  buffer: Object.values(cr.terminal.sceneResults).find((x) => x && x.device_limit_capped).buffer
+                }));
+              }
+            }
+          }
+          this.syncDeviceLimits();
+          const rung = Object.assign({
+            run: C.current_run, stage: C.stage || null, label: label,
+            rung_index: C.rungIndex - 1, settings: clone(S)
+          }, clone(rungInfo));
+          const key = [rung.run, rung.stage, rung.label, rung.rung_index].join('|');
+          if (!C.device_limits.rungs.some((x) => [x.run, x.stage, x.label, x.rung_index].join('|') === key)) {
+            C.device_limits.rungs.push(rung);
+            await this.logRecord('device_limit_rung', rung);
+            await this.saveCheckpointNow();
+          }
+        }
+      }
+      return result;
+    },
+
+    async evaluateRungInner(S, label, activeTargets) {
       const C = this.campaign;
       const confirming = C.current_run !== 1;
       const key = canonicalJson({ run: C.current_run, stage: C.stage || null, label: confirming ? label : null, S, activeTargets });
@@ -3809,6 +4122,16 @@
           if (activeTargets.T120 && !pass120) standingFails.T120 = true;
 
           sceneResults[sceneId] = { pass60, pass120, t60: loopRes.t60, t120: loopRes.t120 };
+          if (loopRes.device_limit_capped) {
+            Object.assign(sceneResults[sceneId], {
+              device_limit_capped: true, lower_bound: true, pass_at_stated_res: false,
+              verdict: 'lower_bound', flags: ['device_limit_capped', 'lower_bound'],
+              buffer: clone(loopRes.buffer)
+            });
+            P.device_limit_capped = true;
+            P.lower_bound = true;
+            P.pass_at_stated_res = false;
+          }
           doneScene = true;
           C.active_loop = null;
 
@@ -4334,6 +4657,31 @@
         hold: holdOutcome,
         hold_log: clone(C.hold_log || [])
       }, extra || {});
+      this.syncDeviceLimits();
+      if (C.device_limits && C.device_limits.device_limit_capped) {
+        barObj.original_status = barObj.status;
+        if (barObj.status === 'ESTABLISHED') {
+          barObj.status = 'LOWER BOUND (device_limit_capped; not a pass at the stated res)';
+        }
+        barObj.device_limit_capped = true;
+        barObj.lower_bound = true;
+        barObj.pass_at_stated_res = false;
+        barObj.flags = Array.from(new Set((barObj.flags || []).concat(['device_limit_capped', 'lower_bound'])));
+        barObj.device_limits = clone(C.device_limits);
+        if (barObj.hold) {
+          barObj.hold = Object.assign(clone(barObj.hold), {
+            device_limit_capped: true, lower_bound: true, pass_at_stated_res: false, result: 'lower_bound'
+          });
+        }
+        const lastHold = (C.hold_log || [])[(C.hold_log || []).length - 1];
+        if (lastHold && lastHold.result === 'pass') {
+          lastHold.result = 'lower_bound';
+          lastHold.device_limit_capped = true;
+          lastHold.lower_bound = true;
+          lastHold.pass_at_stated_res = false;
+          barObj.hold_log = clone(C.hold_log);
+        }
+      }
       if (is120) { C.bar120 = barObj; C.run3_done = true; }
       else { C.bar60 = barObj; C.run2_done = true; }
       C.pending_restart = null;
@@ -4921,6 +5269,30 @@
           this.hookContextLoss($('gl'));
           initializing = false;
         }
+        const oldBanner = document.getElementById('fboRefusalBanner');
+        if (oldBanner) oldBanner.remove();
+        if (!isResume && runNum === 1) this.engine.bufferInfo = null;
+        if (this.engine.fboError) {
+          // Recreate framebuffer targets on retry; a failed allocation may have left deleted targets cached.
+          const e = this.engine, gl = e.gl;
+          if (e.fbo) {
+            gl.deleteFramebuffer(e.fbo.msaaFbo); gl.deleteFramebuffer(e.fbo.resolveFbo);
+            gl.deleteRenderbuffer(e.fbo.colorRb); gl.deleteRenderbuffer(e.fbo.depthRb);
+            gl.deleteTexture(e.fbo.colorTex);
+            e.fbo = null;
+          }
+          if (e.shadowFbo) { gl.deleteFramebuffer(e.shadowFbo.fbo); gl.deleteTexture(e.shadowFbo.tex); e.shadowFbo = null; }
+          if (e.bloomFbo) {
+            for (const t of e.bloomFbo.targets) { gl.deleteFramebuffer(t.fbo); gl.deleteTexture(t.tex); }
+            e.bloomFbo = null;
+          }
+          e.fboError = null;
+          if (!e.probeFbo || gl.isFramebuffer(e.probeFbo.fbo) === false) e.buildProbeFBO();
+        }
+        delete this.campaign.fbo_refusal;
+        this.engine.prepareFBOs(this.campaign.S || CONFIG.PRESET);
+        this.syncDeviceLimits();
+        await this.saveCheckpointNow();
         this.engine.unlockAudio();
         await this.acquireWakeLock();
         this.running = true;
@@ -4929,6 +5301,53 @@
         else if (runNum === 2) await this.executeConfirmAndHold('T60');
         else if (runNum === 3) await this.executeConfirmAndHold('T120');
       } catch (err) {
+        if (err && err.code === 'FBO_INCOMPLETE') {
+          const message = String(err.message);
+          const C = this.campaign;
+          const loop = C.active_loop || null;
+          const refusal = {
+            reason: 'framebuffer_incomplete',
+            message: message,
+            fbo: err.fbo,
+            framebuffer_status: err.fboStatus,
+            scored: false,
+            scored_frames: 0,
+            ladder_progress: false,
+            stage: C.stage || null,
+            rung_index: C.rungIndex,
+            scene: loop ? loop.scene : null,
+            label: loop ? loop.label : null,
+            buffer: err.bufferInfo ? clone(err.bufferInfo) : null
+          };
+          C.fbo_refusal = refusal;
+          this.addFlag('framebuffer_incomplete');
+          C.active_loop = null;
+          $('phaseLine').textContent = message;
+          const showRefusal = () => {
+            let banner = document.getElementById('fboRefusalBanner');
+            if (!banner) {
+              banner = document.createElement('div');
+              banner.id = 'fboRefusalBanner';
+              banner.setAttribute('role', 'alert');
+              banner.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:2147483647;padding:14px 16px;background:#7f1d1d;color:#fff;font:600 16px/1.4 system-ui,sans-serif;';
+              document.body.appendChild(banner);
+            }
+            banner.textContent = message;
+          };
+          showRefusal();
+          try {
+            await this.logRecord('framebuffer_incomplete', refusal);
+            await this.pauseAndShow(message);
+          } catch (saveErr) {
+            this.showScreen('start');
+            $('blockBanner').style.display = 'block';
+            $('blockBanner').textContent = message + ' The refusal could not be saved: ' + String(saveErr && saveErr.message || saveErr);
+          } finally {
+            showRefusal();
+            try { Bridge.stop(); } catch (_) {}
+          }
+          return;
+        }
         const message = String(err && err.message || err);
         const noWebGL = initializing && /WebGL2 is required/.test(message);
         if (initializing && this.engine) {
@@ -5047,6 +5466,9 @@
         return 'Not established yet.';
       };
 
+      if (C.device_limits && C.device_limits.device_limit_capped) {
+        $('sumSub').textContent += ' · device_limit_capped: lower bound, not a pass at the stated res';
+      }
       $('sumBridgeBloom').textContent = BRIDGE_BLOOM_LABEL;
 
       $('bar60Body').textContent = fmtBar(C.bar60, C.candidate_60, null);
@@ -5096,6 +5518,10 @@
         display_mode: cp.display_mode,
         t120_status: cp.t120_status,
         flags: cp.flags,
+        device_limits: cp.device_limits ? clone(cp.device_limits) : null,
+        device_limit_capped: !!(cp.device_limits && cp.device_limits.device_limit_capped),
+        final_result: this.deviceLimitFinalResult(cp),
+        fbo_refusal: cp.fbo_refusal ? clone(cp.fbo_refusal) : null,
         active_search_ms: Math.round(cp.active_search_ms || 0),
         probe_baseline: cp.probeBaseline,
         bridge_result: Object.assign({}, cp.bridgeResult || {}, { bloom_label: BRIDGE_BLOOM_LABEL }),
