@@ -1,6 +1,6 @@
 /*!
  * s26-true-test.js — S26 Ultra True Performance-Ceiling Test
- * Spec: /workspace/games/s26-true-test/DESIGN.md (sha256 088c05218d99f0267e72730bbdac21915bd53328b14ccb9393e41c1dbb220d51)
+ * Spec: /workspace/games/s26-true-test/DESIGN.md (sha256 335824341b0c7c3cf39c16303ce887e5e08626175891c010d4a96f2308a75eee)
  * Credits: Designed and created by SlimeTrail Productions
  */
 (function () {
@@ -45,8 +45,8 @@
   // CENTRALIZED CONFIG BLOCK (all thresholds & constants in one place)
   // ==========================================================================
   const CONFIG = {
-    BUILD_ID: 's26-true-test-v0.9.10',
-    SPEC_SHA256: '088c05218d99f0267e72730bbdac21915bd53328b14ccb9393e41c1dbb220d51',
+    BUILD_ID: 's26-true-test-v0.9.11',
+    SPEC_SHA256: '335824341b0c7c3cf39c16303ce887e5e08626175891c010d4a96f2308a75eee',
     CREDITS: 'Designed and created by SlimeTrail Productions',
     BRIDGE_PRESET_HASH: 'a9aefc18fc714399',
     BRIDGE_MIN_INTERVALS: 120,
@@ -231,7 +231,25 @@
       }
     ],
 
-    NOT_MEASURABLE_120: 'not measurable in browser, needs native confirmation',
+    // B2 Two-way search downward ladder (separate from CONFIG.LADDER so preset_hash stays exact)
+    DOWN_LADDER: [
+      { id: 'content',   label: 'Content & CPU',      steps: [0.85, 0.70, 0.55, 0.35], baseVal: 1.0 },
+      { id: 'res',       label: 'Resolution scale',   steps: [0.80, 0.75, 0.70, 0.65, 0.55], baseVal: 0.855 },
+      { id: 'shadows',   label: 'Shadows',            steps: [{ shadows: 1536, pcf: 16 }, { shadows: 1024, pcf: 16 }, { shadows: 1024, pcf: 8 }], baseVal: { shadows: 2048, pcf: 16 } },
+      { id: 'lights',    label: 'Lights',             steps: [128, 96, 64, 32], baseVal: 161 },
+      { id: 'effects',   label: 'Effects (discrete)', steps: [
+        { key: 'ssr', val: 0, label: 'SSR 0' },
+        { key: 'dof', val: 0, label: 'DOF 0' },
+        { key: 'ssao', val: 0, label: 'SSAO 0' },
+        { key: 'fog', val: 0, label: 'Fog 0' },
+        { key: 'hdr', val: 0, label: 'HDR 0' },
+        { key: 'bloom', val: 1, label: 'Bloom 1' },
+        { key: 'pbr', val: 1, label: 'PBR 1' }
+      ], baseVal: -1 },
+      { id: 'particles', label: 'Particles',          steps: [12000, 8000, 5661], baseVal: 16175 }
+    ],
+
+    NOT_MEASURABLE_120: 'needs native confirmation',
     NATIVE_CONFIRM_NOTE: 'A later native Android build runs the same seeded scenes and preset through the same ladder with refresh pinned to 120 Hz (including hands-off), reads Android frame statistics, and applies the same thresholds, confirmation and 20 min hold.',
     DB_NAME: 's26_true_test_v1',
     DB_VERSION: 1
@@ -392,6 +410,157 @@
   }
 
   // Downward q-interpolation (q = 0 is S24 0.35x, q = 1 is S26 Preset)
+  function applyContentMulAny(S, mul) {
+    const P = CONFIG.PRESET;
+    const m = Math.max(0.35, mul);
+    S.contentMul = rn(m, 10000);
+    S.chars = Math.max(2, Math.round(P.chars * m));
+    S.draws = Math.max(464, Math.round(P.draws * m));
+    S.tris = Math.max(338128, Math.round(P.tris * m));
+    S.bodies = Math.max(226, Math.round(P.bodies * m));
+    return S;
+  }
+
+  function applyDownAxisValue(baseS, axisId, stepIdx) {
+    const S = clone(baseS);
+    const P = CONFIG.PRESET;
+    const cfg = CONFIG.DOWN_LADDER.find((a) => a.id === axisId);
+    if (!cfg) return S;
+    if (stepIdx < 0) {
+      if (axisId === 'content') applyContentMulAny(S, P.contentMul);
+      else if (axisId === 'res') S.res = P.res;
+      else if (axisId === 'shadows') { S.shadows = P.shadows; S.pcf = P.pcf; }
+      else if (axisId === 'lights') S.lights = P.lights;
+      else if (axisId === 'particles') S.particles = P.particles;
+      else if (axisId === 'effects') {
+        S.pbr = P.pbr; S.bloom = P.bloom; S.ssao = P.ssao;
+        S.dof = P.dof; S.ssr = P.ssr; S.fog = P.fog; S.hdr = P.hdr;
+      }
+      S.msaa = P.msaa;
+      return S;
+    }
+    const clamped = Math.min(stepIdx, cfg.steps.length - 1);
+    const val = cfg.steps[clamped];
+    if (axisId === 'content') {
+      applyContentMulAny(S, val);
+    } else if (axisId === 'res') {
+      S.res = rn(Math.max(CONFIG.LOW_S24_035X.res, Math.min(P.res, val)), 10000);
+    } else if (axisId === 'shadows') {
+      S.shadows = val.shadows;
+      S.pcf = val.pcf;
+    } else if (axisId === 'lights') {
+      S.lights = Math.max(CONFIG.LOW_S24_035X.lights, Math.min(P.lights, Math.round(val)));
+    } else if (axisId === 'particles') {
+      S.particles = Math.max(CONFIG.LOW_S24_035X.particles, Math.min(P.particles, Math.round(val)));
+    } else if (axisId === 'effects') {
+      S.pbr = P.pbr; S.bloom = P.bloom; S.ssao = P.ssao;
+      S.dof = P.dof; S.ssr = P.ssr; S.fog = P.fog; S.hdr = P.hdr;
+      for (let i = 0; i <= clamped; i++) {
+        S[cfg.steps[i].key] = cfg.steps[i].val;
+      }
+    }
+    S.msaa = P.msaa;
+    return S;
+  }
+
+  function computeLightTiers(numLights) {
+    const authored = Math.max(1, Math.min(512, Math.round(numLights || CONFIG.PRESET.lights)));
+    const live = Math.min(4, authored);
+    let clustered;
+    if (authored <= 36) {
+      clustered = Math.max(0, authored - live);
+    } else if (authored >= 161) {
+      clustered = Math.min(authored - live, 32 + Math.floor((authored - 161) * 0.35));
+    } else {
+      clustered = Math.min(authored - live, Math.max(8, Math.round(32 * (authored / 161))));
+    }
+    const baked = Math.max(0, authored - live - clustered);
+    return {
+      lighting_mode: 'hybrid_shadowed_clustered_probe',
+      authored_lights: authored,
+      live_shadowed_lights: live,
+      clustered_lights: clustered,
+      baked_probe_lights: baked,
+      cluster_grid: [16, 4, 16],
+      max_lights_per_cluster: 8,
+      probe_volume_grid: [16, 4, 16]
+    };
+  }
+
+  function computePresetGap(S) {
+    const P = CONFIG.PRESET;
+    if (!S) return null;
+    const effKeys = ['pbr', 'bloom', 'ssao', 'dof', 'ssr', 'fog', 'hdr'];
+    const pEffSum = effKeys.reduce((a, k) => a + P[k], 0);
+    const sEffSum = effKeys.reduce((a, k) => a + S[k], 0);
+    const effChanged = {};
+    for (const k of effKeys) {
+      if (S[k] !== P[k]) effChanged[k] = { preset: P[k], highest_passing: S[k] };
+    }
+    const shPresetScore = P.shadows * P.pcf;
+    const shPassScore = S.shadows * S.pcf;
+    const axes = {
+      content: {
+        preset: P.contentMul, highest_passing: S.contentMul,
+        delta: rn(S.contentMul - P.contentMul, 10000),
+        pct_of_preset: rn((S.contentMul / P.contentMul) * 100, 10),
+        at_preset: S.contentMul >= P.contentMul,
+        draws: { preset: P.draws, highest_passing: S.draws },
+        tris: { preset: P.tris, highest_passing: S.tris },
+        chars: { preset: P.chars, highest_passing: S.chars },
+        bodies: { preset: P.bodies, highest_passing: S.bodies }
+      },
+      res: {
+        preset: P.res, highest_passing: S.res,
+        delta: rn(S.res - P.res, 10000),
+        pct_of_preset: rn((S.res / P.res) * 100, 10),
+        at_preset: S.res >= P.res
+      },
+      shadows: {
+        preset: { shadows: P.shadows, pcf: P.pcf },
+        highest_passing: { shadows: S.shadows, pcf: S.pcf },
+        delta_size: S.shadows - P.shadows,
+        delta_pcf: S.pcf - P.pcf,
+        pct_of_preset: rn((shPassScore / shPresetScore) * 100, 10),
+        at_preset: S.shadows >= P.shadows && S.pcf >= P.pcf
+      },
+      lights: {
+        preset: P.lights, highest_passing: S.lights,
+        delta: S.lights - P.lights,
+        pct_of_preset: rn((S.lights / P.lights) * 100, 10),
+        at_preset: S.lights >= P.lights
+      },
+      effects: {
+        preset: Object.fromEntries(effKeys.map((k) => [k, P[k]])),
+        highest_passing: Object.fromEntries(effKeys.map((k) => [k, S[k]])),
+        changed: effChanged,
+        pct_of_preset: rn((sEffSum / pEffSum) * 100, 10),
+        at_preset: Object.keys(effChanged).length === 0
+      },
+      particles: {
+        preset: P.particles, highest_passing: S.particles,
+        delta: S.particles - P.particles,
+        pct_of_preset: rn((S.particles / P.particles) * 100, 10),
+        at_preset: S.particles >= P.particles
+      }
+    };
+    const axisList = Object.values(axes);
+    const belowCount = axisList.filter((a) => !a.at_preset).length;
+    const overallPct = rn(axisList.reduce((acc, a) => acc + a.pct_of_preset, 0) / axisList.length, 10);
+    return {
+      axes,
+      overall: {
+        axes_below_preset: belowCount,
+        total_axes: axisList.length,
+        overall_pct_of_preset: overallPct,
+        meets_preset: belowCount === 0,
+        summary: belowCount === 0
+          ? 'Matches S26 preset on all 6 axes'
+          : (belowCount + ' of 6 axes below S26 preset (avg ' + overallPct + '% of preset)')
+      }
+    };
+  }
+
   function settingsAtQ(q) {
     const t = Math.max(0, Math.min(1, q));
     const L = CONFIG.LOW_S24_035X;
@@ -685,6 +854,7 @@
     sceneFS: `#version 300 es
       precision highp float;
       precision highp sampler2DShadow;
+      precision highp sampler3D;
       in vec3 vWorld;
       in vec3 vNorm;
       in vec2 vUv;
@@ -697,6 +867,14 @@
       uniform sampler2D uFoliageTex;
       uniform sampler2D uGlassTex;
       uniform sampler2D uSmokeTex;
+      uniform sampler2D uClusterTex;
+      uniform sampler3D uProbeIrr;
+      uniform sampler3D uProbeDir;
+      uniform vec3 uGridMin;
+      uniform vec3 uGridInvSize;
+      uniform int uLiveLights;
+      uniform int uClusteredLights;
+      uniform int uBakedLights;
       uniform vec3 uCamPos;
       uniform vec3 uFogColor;
       uniform float uFogDensity;
@@ -937,28 +1115,77 @@
           col += vec3(0.18, 0.20, 0.26) * rim * 0.18;
         }
 
-        // Multi-light loop via RGBA32F light data texture (up to 512 lights, torch flicker in Scene A)
+        // B2 Triple-A 3-tier mobile lighting:
+        // Tier 1: 4 live shadowed key lights; Tier 2: 16x4x16 clustered culled local lights;
+        // Tier 3: 16x4x16 baked directional 3D light probe irradiance volume.
         int maxL = min(uNumLights, 512);
         float extraScale = 1.0 / max(float(maxL - 12), 1.0);
-        for (int i = 0; i < 512; i++) {
-          if (i >= maxL) break;
+        float falloff = (uSceneKind == 0) ? 0.34 : (uSceneKind == 2 ? 0.24 : 0.18);
+        float heroK = (uSceneKind == 0) ? 0.36 : (uSceneKind == 2 ? 0.30 : 0.16);
+
+        // Tier 1: Live shadowed key lights (0 .. uLiveLights-1)
+        for (int i = 0; i < 4; i++) {
+          if (i >= uLiveLights) break;
           vec4 lp = texelFetch(uLightTex, ivec2(i, 0), 0);
           vec4 lc = texelFetch(uLightTex, ivec2(i, 1), 0);
           vec3 d = lp.xyz - vWorld;
           float dist2 = dot(d, d) + 0.35;
           float flick = (uSceneKind == 0) ? (0.80 + 0.20 * sin(uTime * 11.3 + float(i) * 2.7) * cos(uTime * 6.9 + float(i))) : 1.0;
-          float heroGain = (i < 12) ? (uSceneKind == 0 ? 0.36 : (uSceneKind == 2 ? 0.30 : 0.16)) : (0.14 * extraScale);
-          float falloff = (uSceneKind == 0) ? 0.34 : (uSceneKind == 2 ? 0.24 : 0.18);
-          float att = (lc.w * flick * heroGain) / (1.0 + dist2 * falloff);
+          float att = (lc.w * flick * heroK) / (1.0 + dist2 * falloff);
           if (att > 0.002) {
             vec3 L = d * inversesqrt(dist2);
             float ndli = max(dot(N, L), 0.0);
-            float shTerm = (uSceneKind == 0 && i < 4) ? (0.22 + 0.78 * sh) : 1.0;
+            float shTerm = (uSceneKind == 0) ? (0.22 + 0.78 * sh) : 1.0;
             col += base * lc.rgb * (ndli * att * shTerm);
             if (uPbrLevel >= 2) {
               vec3 Hi = normalize(L + V);
               col += lc.rgb * pow(max(dot(N, Hi), 0.0), specPow) * att * shTerm * 0.22;
             }
+          }
+        }
+
+        // World-space cluster & probe UVW in [0, 1]^3
+        vec3 gridUvw = clamp((vWorld - uGridMin) * uGridInvSize, vec3(0.0), vec3(0.9995));
+
+        // Tier 2: Clustered / culled dynamic local lights (up to 8 per cluster)
+        if (uClusteredLights > 0) {
+          ivec3 ci = ivec3(floor(gridUvw * vec3(16.0, 4.0, 16.0)));
+          int cIdx = (ci.y * 16 + ci.z) * 16 + ci.x;
+          vec4 cl0 = texelFetch(uClusterTex, ivec2(cIdx, 0), 0);
+          vec4 cl1 = texelFetch(uClusterTex, ivec2(cIdx, 1), 0);
+          float cIds[8] = float[8](cl0.x, cl0.y, cl0.z, cl0.w, cl1.x, cl1.y, cl1.z, cl1.w);
+          for (int k = 0; k < 8; k++) {
+            int li = int(cIds[k] + 0.5);
+            if (cIds[k] < -0.5 || li >= maxL) break;
+            vec4 lp = texelFetch(uLightTex, ivec2(li, 0), 0);
+            vec4 lc = texelFetch(uLightTex, ivec2(li, 1), 0);
+            vec3 d = lp.xyz - vWorld;
+            float dist2 = dot(d, d) + 0.35;
+            float flick = (uSceneKind == 0) ? (0.80 + 0.20 * sin(uTime * 11.3 + float(li) * 2.7) * cos(uTime * 6.9 + float(li))) : 1.0;
+            float gain = (li < 12) ? heroK : (0.14 * extraScale);
+            float att = (lc.w * flick * gain) / (1.0 + dist2 * falloff);
+            if (att > 0.002) {
+              vec3 L = d * inversesqrt(dist2);
+              float ndli = max(dot(N, L), 0.0);
+              col += base * lc.rgb * (ndli * att);
+              if (uPbrLevel >= 2) {
+                vec3 Hi = normalize(L + V);
+                col += lc.rgb * pow(max(dot(N, Hi), 0.0), specPow) * att * 0.22;
+              }
+            }
+          }
+        }
+
+        // Tier 3: Baked directional 3D light probe irradiance volume (hardware trilinear)
+        if (uBakedLights > 0) {
+          vec4 pIrr = texture(uProbeIrr, gridUvw);
+          vec4 pDir = texture(uProbeDir, gridUvw);
+          vec3 domL = (pDir.w > 0.001) ? normalize(pDir.xyz) : vec3(0.0, 1.0, 0.0);
+          float ndlP = mix(0.55, max(dot(N, domL), 0.0), clamp(pDir.w, 0.0, 0.85));
+          col += base * pIrr.rgb * ndlP;
+          if (uPbrLevel >= 2) {
+            vec3 Hp = normalize(domL + V);
+            col += pIrr.rgb * pow(max(dot(N, Hp), 0.0), specPow) * 0.14;
           }
         }
 
@@ -1269,7 +1496,7 @@
   const GL_CACHE_FIELDS = [
     'progs', 'meshes', 'terrainMeshes', 'skinMesh', 'boneTex',
     'fbo', 'bloomFbo', 'shadowFbo', 'probeFbo',
-    'lightTex', 'albedoTex', 'normalTex', 'foliageTex', 'glassTex', 'smokeTex',
+    'lightTex', 'clusterTex', 'probeIrrTex', 'probeDirTex', 'albedoTex', 'normalTex', 'foliageTex', 'glassTex', 'smokeTex',
     'particleVao', 'particleBuf', 'pendingTimerQueries', 'probeTimerPrev'
   ];
 
@@ -1296,6 +1523,12 @@
       this.shadowFbo = null;
       this.probeFbo = null;
       this.lightTex = null;
+      this.clusterTex = null;
+      this.probeIrrTex = null;
+      this.probeDirTex = null;
+      this.lightBakeKey = null;
+      this.lastLightTiers = computeLightTiers(CONFIG.PRESET.lights);
+      this.sceneLightGrid = { min: [-6, -1, -36], invSize: [1/12, 1/8, 1/62] };
       this.albedoTex = null;
       this.normalTex = null;
       this.foliageTex = null;
@@ -1459,6 +1692,7 @@
           (field === 'terrainMeshes' || field === 'pendingTimerQueries' ? [] : null);
         if (field === 'fbo' || field === 'boneTex' || field === 'particleVao') {
           if (field === 'boneTex') this.boneTexChars = 0;
+          if (field === 'clusterTex' || field === 'probeIrrTex' || field === 'probeDirTex') this.lightBakeKey = null;
           if (field === 'particleVao') {
             this.particleCount = 0;
             this.particleScene = null;
@@ -1883,6 +2117,157 @@
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 512, 2, 0, gl.RGBA, gl.FLOAT, new Float32Array(512 * 2 * 4));
       this.lightTex = ltex;
+
+      // B2: 1024x2 RGBA32F clustered light index texture (16x4x16 clusters, up to 8 lights/cluster)
+      const ctex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, ctex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      const initCl = new Float32Array(1024 * 2 * 4);
+      initCl.fill(-1.0);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 1024, 2, 0, gl.RGBA, gl.FLOAT, initCl);
+      this.clusterTex = ctex;
+
+      // B2: 16x4x16 RGBA16F 3D directional light probe irradiance & dominant-direction volumes
+      const makeProbe3D = () => {
+        const t3 = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_3D, t3);
+        gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+        gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA16F, 16, 4, 16, 0, gl.RGBA, gl.FLOAT, new Float32Array(16 * 4 * 16 * 4));
+        return t3;
+      };
+      this.probeIrrTex = makeProbe3D();
+      this.probeDirTex = makeProbe3D();
+      this.lightBakeKey = null;
+    }
+
+    bakeLightingStructures(sceneId, sd, numLights) {
+      const gl = this.gl;
+      const tiers = computeLightTiers(numLights);
+      this.lastLightTiers = tiers;
+      const key = this.contextGeneration + ':' + sceneId + ':' + tiers.authored_lights;
+      if (this.lightBakeKey === key && this.clusterTex && this.probeIrrTex && this.probeDirTex) return tiers;
+
+      const bounds = sceneId === 'A'
+        ? { min: [-6, -1, -36], max: [6, 7, 26], falloff: 0.34, heroK: 0.36 }
+        : (sceneId === 'B'
+          ? { min: [-42, -4, -42], max: [42, 24, 42], falloff: 0.18, heroK: 0.16 }
+          : { min: [-22, -2, -22], max: [22, 14, 22], falloff: 0.24, heroK: 0.30 });
+
+      const sizeX = bounds.max[0] - bounds.min[0];
+      const sizeY = bounds.max[1] - bounds.min[1];
+      const sizeZ = bounds.max[2] - bounds.min[2];
+      this.sceneLightGrid = { min: bounds.min, invSize: [1 / sizeX, 1 / sizeY, 1 / sizeZ] };
+
+      const GX = 16, GY = 4, GZ = 16;
+      const dx = sizeX / GX, dy = sizeY / GY, dz = sizeZ / GZ;
+      const lights = sd.lights;
+      const authored = tiers.authored_lights;
+      const liveEnd = tiers.live_shadowed_lights;
+      const clustEnd = liveEnd + tiers.clustered_lights;
+      const extraScale = 1.0 / Math.max(authored - 12, 1.0);
+
+      const clusterData = new Float32Array(1024 * 2 * 4);
+      clusterData.fill(-1.0);
+      const irrData = new Float32Array(GX * GY * GZ * 4);
+      const dirData = new Float32Array(GX * GY * GZ * 4);
+
+      const bestIdx = new Int32Array(8);
+      const bestScore = new Float32Array(8);
+
+      for (let cz = 0; cz < GZ; cz++) {
+        const z0 = bounds.min[2] + cz * dz, z1 = z0 + dz, zc = 0.5 * (z0 + z1);
+        for (let cy = 0; cy < GY; cy++) {
+          const y0 = bounds.min[1] + cy * dy, y1 = y0 + dy, yc = 0.5 * (y0 + y1);
+          for (let cx = 0; cx < GX; cx++) {
+            const x0 = bounds.min[0] + cx * dx, x1 = x0 + dx, xc = 0.5 * (x0 + x1);
+
+            let nFound = 0;
+            for (let i = liveEnd; i < clustEnd; i++) {
+              const p = i * 4, c = (512 + i) * 4;
+              const lx = lights[p], ly = lights[p + 1], lz = lights[p + 2], lr = lights[p + 3];
+              const qx = lx < x0 ? x0 - lx : (lx > x1 ? lx - x1 : 0);
+              const qy = ly < y0 ? y0 - ly : (ly > y1 ? ly - y1 : 0);
+              const qz = lz < z0 ? z0 - lz : (lz > z1 ? lz - z1 : 0);
+              if (qx * qx + qy * qy + qz * qz > lr * lr) continue;
+              const ddx = lx - xc, ddy = ly - yc, ddz = lz - zc;
+              const dist2 = ddx * ddx + ddy * ddy + ddz * ddz + 0.35;
+              const gain = i < 12 ? bounds.heroK : (0.14 * extraScale);
+              const score = (lights[c + 3] * gain) / (1.0 + dist2 * bounds.falloff);
+              if (nFound < 8) {
+                bestIdx[nFound] = i;
+                bestScore[nFound] = score;
+                nFound++;
+              } else {
+                let minSlot = 0;
+                for (let s = 1; s < 8; s++) if (bestScore[s] < bestScore[minSlot]) minSlot = s;
+                if (score > bestScore[minSlot]) {
+                  bestIdx[minSlot] = i;
+                  bestScore[minSlot] = score;
+                }
+              }
+            }
+            const cIdx = (cy * GZ + cz) * GX + cx;
+            for (let s = 0; s < nFound; s++) {
+              const row = s < 4 ? 0 : 1;
+              const ch = s & 3;
+              clusterData[(row * 1024 + cIdx) * 4 + ch] = bestIdx[s];
+            }
+
+            let irR = 0, irG = 0, irB = 0;
+            let dxSum = 0, dySum = 0, dzSum = 0, wSum = 0;
+            for (let i = clustEnd; i < authored; i++) {
+              const p = i * 4, c = (512 + i) * 4;
+              const ddx = lights[p] - xc, ddy = lights[p + 1] - yc, ddz = lights[p + 2] - zc;
+              const dist2 = ddx * ddx + ddy * ddy + ddz * ddz + 0.35;
+              const gain = i < 12 ? bounds.heroK : (0.14 * extraScale);
+              const att = (lights[c + 3] * gain) / (1.0 + dist2 * bounds.falloff);
+              if (att <= 0.0002) continue;
+              const r = lights[c] * att, g = lights[c + 1] * att, b = lights[c + 2] * att;
+              irR += r; irG += g; irB += b;
+              const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+              const invD = 1.0 / Math.sqrt(dist2);
+              dxSum += ddx * invD * lum;
+              dySum += ddy * invD * lum;
+              dzSum += ddz * invD * lum;
+              wSum += lum;
+            }
+            const o3 = ((cz * GY + cy) * GX + cx) * 4;
+            irrData[o3] = irR;
+            irrData[o3 + 1] = irG;
+            irrData[o3 + 2] = irB;
+            irrData[o3 + 3] = wSum;
+            if (wSum > 0.0001) {
+              const dLen = Math.sqrt(dxSum * dxSum + dySum * dySum + dzSum * dzSum);
+              if (dLen > 0.0001) {
+                dirData[o3] = dxSum / dLen;
+                dirData[o3 + 1] = dySum / dLen;
+                dirData[o3 + 2] = dzSum / dLen;
+                dirData[o3 + 3] = Math.min(1.0, dLen / wSum);
+              } else {
+                dirData[o3] = 0; dirData[o3 + 1] = 1; dirData[o3 + 2] = 0; dirData[o3 + 3] = 0;
+              }
+            } else {
+              dirData[o3] = 0; dirData[o3 + 1] = 1; dirData[o3 + 2] = 0; dirData[o3 + 3] = 0;
+            }
+          }
+        }
+      }
+
+      gl.bindTexture(gl.TEXTURE_2D, this.clusterTex);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1024, 2, gl.RGBA, gl.FLOAT, clusterData);
+      gl.bindTexture(gl.TEXTURE_3D, this.probeIrrTex);
+      gl.texSubImage3D(gl.TEXTURE_3D, 0, 0, 0, 0, GX, GY, GZ, gl.RGBA, gl.FLOAT, irrData);
+      gl.bindTexture(gl.TEXTURE_3D, this.probeDirTex);
+      gl.texSubImage3D(gl.TEXTURE_3D, 0, 0, 0, 0, GX, GY, GZ, gl.RGBA, gl.FLOAT, dirData);
+      this.lightBakeKey = key;
+      return tiers;
     }
 
     deviceLimitInfo() {
@@ -2160,11 +2545,12 @@
       this.prepareFBOs(S);
       this.ensureParticles(S.particles, this.activeScene);
 
-      // Upload scene lights into RGBA32F texture
+      // Upload scene lights into RGBA32F texture & build B2 cluster + 3D probe volume
       const gl = this.gl;
       const sd = this.sceneData[this.activeScene] || this.sceneData.A;
       gl.bindTexture(gl.TEXTURE_2D, this.lightTex);
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 512, 2, gl.RGBA, gl.FLOAT, sd.lights);
+      this.bakeLightingStructures(this.activeScene || 'A', sd, S.lights);
 
       // Ensure 2-worker 60 Hz game logic load matches S.bodies
       if (GLL && this.logicBodiesRunning !== S.bodies) {
@@ -2657,7 +3043,9 @@
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
       const sceneKind = sceneId === 'A' ? 0 : (sceneId === 'B' ? 1 : (sceneId === 'C' ? 2 : 3));
-      const numLights = QUICK_MODE ? Math.min(S.lights, 16) : S.lights;
+      const numLights = S.lights;
+      const lightTiers = this.bakeLightingStructures(sceneId, sd, numLights);
+      const grid = this.sceneLightGrid;
       const fogDensity = sceneId === 'B' ? 0.0021 : (sceneId === 'A' ? 0.026 : 0.012);
 
       const bindSceneCommon = (prog) => {
@@ -2667,7 +3055,12 @@
         gl.uniform3f(gl.getUniformLocation(prog, 'uCamPos'), cam.eye[0], cam.eye[1], cam.eye[2]);
         gl.uniform3f(gl.getUniformLocation(prog, 'uFogColor'), bg[0], bg[1], bg[2]);
         gl.uniform1f(gl.getUniformLocation(prog, 'uFogDensity'), fogDensity);
-        gl.uniform1i(gl.getUniformLocation(prog, 'uNumLights'), numLights);
+        gl.uniform1i(gl.getUniformLocation(prog, 'uNumLights'), lightTiers.authored_lights);
+        gl.uniform1i(gl.getUniformLocation(prog, 'uLiveLights'), lightTiers.live_shadowed_lights);
+        gl.uniform1i(gl.getUniformLocation(prog, 'uClusteredLights'), lightTiers.clustered_lights);
+        gl.uniform1i(gl.getUniformLocation(prog, 'uBakedLights'), lightTiers.baked_probe_lights);
+        gl.uniform3f(gl.getUniformLocation(prog, 'uGridMin'), grid.min[0], grid.min[1], grid.min[2]);
+        gl.uniform3f(gl.getUniformLocation(prog, 'uGridInvSize'), grid.invSize[0], grid.invSize[1], grid.invSize[2]);
         gl.uniform1i(gl.getUniformLocation(prog, 'uPcfTaps'), S.pcf);
         gl.uniform1i(gl.getUniformLocation(prog, 'uPbrLevel'), S.pbr);
         gl.uniform1i(gl.getUniformLocation(prog, 'uSceneKind'), sceneKind);
@@ -2686,6 +3079,12 @@
         gl.uniform1i(gl.getUniformLocation(prog, 'uGlassTex'), 5);
         gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, this.smokeTex);
         gl.uniform1i(gl.getUniformLocation(prog, 'uSmokeTex'), 6);
+        gl.activeTexture(gl.TEXTURE8); gl.bindTexture(gl.TEXTURE_2D, this.clusterTex);
+        gl.uniform1i(gl.getUniformLocation(prog, 'uClusterTex'), 8);
+        gl.activeTexture(gl.TEXTURE9); gl.bindTexture(gl.TEXTURE_3D, this.probeIrrTex);
+        gl.uniform1i(gl.getUniformLocation(prog, 'uProbeIrr'), 9);
+        gl.activeTexture(gl.TEXTURE10); gl.bindTexture(gl.TEXTURE_3D, this.probeDirTex);
+        gl.uniform1i(gl.getUniformLocation(prog, 'uProbeDir'), 10);
       };
 
       let actualDraws = 0;
@@ -2861,6 +3260,11 @@
         drawing_buffer_pixels: this.cv.width * this.cv.height,
         blended_draws: blendedDraws,
         lights: S.lights,
+        lighting_mode: lightTiers.lighting_mode,
+        authored_lights: lightTiers.authored_lights,
+        live_shadowed_lights: lightTiers.live_shadowed_lights,
+        clustered_lights: lightTiers.clustered_lights,
+        baked_probe_lights: lightTiers.baked_probe_lights,
         particles: this.particleCount,
         target_particles: S.particles,
         skinned_chars: charDraws,
@@ -3430,7 +3834,7 @@
       // even if loading or initializing this file fails.
       $('run1Btn').addEventListener('click', () => this.startRun(1, false));
       $('run2Btn').addEventListener('click', () => this.startRun(2, false));
-      $('run3Btn').addEventListener('click', () => this.startRun(3, false));
+      if ($('run3Btn')) $('run3Btn').addEventListener('click', () => this.startRun(3, false));
       $('resumeBtn').addEventListener('click', () => this.resumeCampaign());
       $('restartBtn').addEventListener('click', () => this.restartPending());
       $('clearBtn').addEventListener('click', () => this.guardedRunRequest(async () => {
@@ -3542,11 +3946,7 @@
 
         run1Btn.disabled = blocked || coolRemainMs > 0;
         run2Btn.disabled = blocked || coolRemainMs > 0 || !cp.run1_done || !cp.candidate_60;
-        const t120Meas = cp.t120_status !== CONFIG.NOT_MEASURABLE_120 && !!cp.candidate_120;
-        run3Btn.disabled = blocked || coolRemainMs > 0 || !cp.run1_done || !t120Meas;
-        run3Btn.textContent = t120Meas
-          ? 'Start Run 3 — Confirm + 20 min Hold (T120)'
-          : 'Run 3 Skipped — T120: ' + (cp.t120_status || 'needs Run 1');
+        if (run3Btn) run3Btn.style.display = 'none';
       } else {
         $('chkSaved').textContent = 'None (fresh campaign)';
         $('shareStartBtn').disabled = true;
@@ -3555,7 +3955,7 @@
         $('restartBtn').style.display = 'none';
         run1Btn.disabled = blocked;
         run2Btn.disabled = true;
-        run3Btn.disabled = true;
+        if (run3Btn) run3Btn.style.display = 'none';
       }
     },
 
@@ -3585,7 +3985,7 @@
         stage: 'preflight',
         display_mode: null, // '120' | '60'
         flags: [],
-        t120_status: 'active', // 'active' | CONFIG.NOT_MEASURABLE_120
+        t120_status: CONFIG.NOT_MEASURABLE_120, // B2: browser mode measures T60 only
         S: clone(CONFIG.PRESET),
         history: [{ label: 'preset', S: clone(CONFIG.PRESET) }],
         last_climbed_axis: null,   // last axis whose passing rung raised S (round-robin state)
@@ -3593,7 +3993,13 @@
         candidate_60: null,
         candidate_120: null,
         bar60: null,
-        bar120: null,
+        bar120: { status: CONFIG.NOT_MEASURABLE_120, note: CONFIG.NATIVE_CONFIRM_NOTE },
+        floor_passed: null,
+        search_direction: null,
+        preset_gap: null,
+        below_preset_decision: null,
+        downAxes: CONFIG.DOWN_LADDER.map((a) => ({ id: a.id, stepIdx: -1, maxSteps: a.steps.length, refined: false })),
+        downState: { phase: 'find_pass', rrCursor: 0, passingS: null, passingSteps: null, refineIdx: 0 },
         axes,
         rrCursor: 0,
         rungIndex: 0,
@@ -3651,7 +4057,10 @@
         device_limit_capped: capped,
         lower_bound: capped || (C.flags || []).includes('lower_bound'),
         pass_at_stated_res: capped || refused ? false : null,
-        result: refused ? 'refused_incomplete_framebuffer' : (capped ? 'lower_bound' : 'as_stated'),
+        preset_passed: C.floor_passed === undefined ? null : C.floor_passed,
+        below_preset_open_question: C.floor_passed === false,
+        below_preset_status: C.floor_passed === false ? 'open_question_for_jeremy' : null,
+        result: refused ? 'refused_incomplete_framebuffer' : (capped ? 'lower_bound' : (C.floor_passed === false ? 'below_preset_open_question' : 'as_stated')),
         flags: capped ? Array.from(new Set((C.flags || []).concat(['device_limit_capped', 'lower_bound']))) : (C.flags || []).slice()
       });
     },
@@ -4386,6 +4795,16 @@
       }
       if (!isBridge) {
         loopRec.bloom_timing = this.collectBloomTiming(S.bloom || 0);
+        const lt = (this.engine.lastFrameCounts && this.engine.lastFrameCounts.lighting_mode)
+          ? {
+              lighting_mode: this.engine.lastFrameCounts.lighting_mode,
+              authored_lights: this.engine.lastFrameCounts.authored_lights,
+              live_shadowed_lights: this.engine.lastFrameCounts.live_shadowed_lights,
+              clustered_lights: this.engine.lastFrameCounts.clustered_lights,
+              baked_probe_lights: this.engine.lastFrameCounts.baked_probe_lights
+            }
+          : computeLightTiers(S.lights);
+        loopRec.lighting = lt;
       }
       if (inRestoreWindow()) return await discardRestoreWindow();
       state.saved = true;
@@ -4918,10 +5337,10 @@
         }
         await this.saveCheckpointNow('running');
 
-        // Preset rung (Floor: S26 Preset)
+        // Preset rung (Floor: S26 Preset) — B2 browser mode measures T60 only
         C.stage = 'preset';
         const tStart = performance.now();
-        const presetRes = await this.evaluateRung(C.S, 'Preset Rung (Floor)', { T60: true, T120: C.t120_status === 'active' });
+        const presetRes = await this.evaluateRung(C.S, 'Preset Rung (Floor)', { T60: true, T120: false });
         C.active_search_ms += (performance.now() - tStart);
         if (presetRes.aborted || presetRes.pause) return this.pauseAndShow(presetRes.pauseReason || 'Paused');
 
@@ -4929,20 +5348,19 @@
           C.preset_inconclusive = true;
           C.preset_inconclusive_reason = presetRes.reason || 'inconclusive';
           C.preset_inconclusive_targets = presetRes.inconclusive_targets || [];
+          C.floor_passed = false;
+          C.search_direction = 'inconclusive';
           this.addFlag('lower_bound');
-          if (C.t120_status === 'active' && presetRes.failed_targets && presetRes.failed_targets.includes('T120')) {
-            C.downwardQ.needed = true;
-            C.downwardQ.active = true;
-          }
+        } else if (presetRes.pass60) {
+          C.floor_passed = true;
+          C.search_direction = 'climb';
+          C.candidate_60 = clone(C.S);
         } else {
-          if (presetRes.pass60) C.candidate_60 = clone(C.S);
-          if (presetRes.pass120 && C.t120_status === 'active') {
-            C.candidate_120 = clone(C.S);
-          } else if (C.t120_status === 'active' && !presetRes.pass120) {
-            // Addendum #2: Separate downward T120 q-search, interleaved so it never delays content/CPU
-            C.downwardQ.needed = true;
-            C.downwardQ.active = true;
-          }
+          // B2 Two-way bracket: floor failed T60 -> step down per axis instead of climbing
+          C.floor_passed = false;
+          C.search_direction = 'step_down';
+          this.addFlag('below_preset_floor');
+          for (const a of C.axes) { a.active = false; a.status = 'skipped_floor_failed'; }
         }
         C.preset_done = true;
         C.stage = 'search';
@@ -4950,8 +5368,140 @@
         await this.saveCheckpointNow('running');
       }
 
-      // Main Interleaved Round-Robin Search Loop (Addendum #1)
+      // B2 Two-way search: if floor failed, step down per axis to find highest passing rung & gap
+      if (C.search_direction === 'step_down') {
+        C.stage = 'search_step_down';
+        const ds = C.downState || (C.downState = { phase: 'find_pass', rrCursor: 0, passingS: null, passingSteps: null, refineIdx: 0 });
+        const dAxes = C.downAxes || (C.downAxes = CONFIG.DOWN_LADDER.map((a) => ({ id: a.id, stepIdx: -1, maxSteps: a.steps.length, refined: false })));
+        const buildDownS = (stepsObj) => {
+          let s = clone(CONFIG.PRESET);
+          for (const a of CONFIG.DOWN_LADDER) {
+            const idx = stepsObj[a.id];
+            if (typeof idx === 'number' && idx >= 0) s = applyDownAxisValue(s, a.id, idx);
+          }
+          return s;
+        };
+
+        // Phase 1: Step down round-robin per axis until T60 passes (or all axes hit Low baseline)
+        while (ds.phase === 'find_pass') {
+          if (this.stopRequested || this.pauseRequested) return this.pauseAndShow('Paused by user.');
+          if (C.active_search_ms >= CONFIG.TIMING.searchActiveCapMs) {
+            this.addFlag('cut_short'); this.addFlag('lower_bound'); break;
+          }
+          if ((performance.now() - this.sittingStartMs) >= CONFIG.TIMING.sittingAutoPauseMs) {
+            return this.pauseAndShow('25-minute sitting limit reached; cool down and tap Resume.');
+          }
+          let picked = null;
+          for (let k = 0; k < dAxes.length; k++) {
+            const idx = (ds.rrCursor + k) % dAxes.length;
+            if (dAxes[idx].stepIdx + 1 < dAxes[idx].maxSteps) {
+              picked = dAxes[idx];
+              ds.rrCursor = (idx + 1) % dAxes.length;
+              break;
+            }
+          }
+          if (!picked) { ds.phase = 'done'; break; }
+          picked.stepIdx++;
+          const stepsMap = Object.fromEntries(dAxes.map((x) => [x.id, x.stepIdx]));
+          const candS = buildDownS(stepsMap);
+          const cfg = CONFIG.DOWN_LADDER.find((x) => x.id === picked.id);
+          const label = 'Step-Down ' + (this.simRungCounter + 1) + ' · ' + cfg.label + ' (notch ' + (picked.stepIdx + 1) + '/' + picked.maxSteps + ')';
+          const t0 = performance.now();
+          const res = await this.evaluateRung(candS, label, { T60: true, T120: false });
+          C.active_search_ms += (performance.now() - t0);
+          this.simRungCounter++;
+          if (res.aborted || res.pause) return this.pauseAndShow(res.pauseReason || 'Paused');
+          C.rung_progress = null;
+          C.search_steps = this.simRungCounter;
+          if (!res.inconclusive && res.pass60) {
+            ds.passingS = clone(candS);
+            ds.passingSteps = clone(stepsMap);
+            C.S = clone(candS);
+            C.candidate_60 = clone(candS);
+            C.history.push({ axis: picked.id, direction: 'step_down', stepIdx: picked.stepIdx, S: clone(candS) });
+            ds.phase = 'refine_up';
+          }
+          await this.saveCheckpointNow('running');
+          if (QUICK_MODE && this.simRungCounter >= Math.max(QUICK_STEP_CAP, 8)) {
+            if (ds.phase === 'find_pass') ds.phase = 'done';
+            break;
+          }
+        }
+
+        // Phase 2: Refine upward per axis toward preset (never above preset) to find highest passing rung
+        while (ds.phase === 'refine_up' && ds.passingSteps) {
+          if (this.stopRequested || this.pauseRequested) return this.pauseAndShow('Paused by user.');
+          if (C.active_search_ms >= CONFIG.TIMING.searchActiveCapMs) {
+            this.addFlag('cut_short'); this.addFlag('lower_bound'); break;
+          }
+          if (ds.refineIdx >= dAxes.length) { ds.phase = 'done'; break; }
+          const ax = dAxes[ds.refineIdx];
+          const curIdx = ds.passingSteps[ax.id];
+          if (curIdx < 0) { ds.refineIdx++; continue; }
+          const tryIdx = curIdx - 1;
+          const tryMap = clone(ds.passingSteps);
+          tryMap[ax.id] = tryIdx;
+          const candS = buildDownS(tryMap);
+          const cfg = CONFIG.DOWN_LADDER.find((x) => x.id === ax.id);
+          const label = 'Step-Down Refine ' + (this.simRungCounter + 1) + ' · ' + cfg.label + (tryIdx < 0 ? ' (back to preset)' : ' (notch ' + (tryIdx + 1) + ')');
+          const t0 = performance.now();
+          const res = await this.evaluateRung(candS, label, { T60: true, T120: false });
+          C.active_search_ms += (performance.now() - t0);
+          this.simRungCounter++;
+          if (res.aborted || res.pause) return this.pauseAndShow(res.pauseReason || 'Paused');
+          C.rung_progress = null;
+          C.search_steps = this.simRungCounter;
+          if (!res.inconclusive && res.pass60) {
+            ds.passingSteps = tryMap;
+            ds.passingS = clone(candS);
+            C.S = clone(candS);
+            C.candidate_60 = clone(candS);
+            C.history.push({ axis: ax.id, direction: 'refine_up', stepIdx: tryIdx, S: clone(candS) });
+            if (tryIdx < 0) ds.refineIdx++;
+          } else {
+            ds.refineIdx++;
+          }
+          await this.saveCheckpointNow('running');
+          if (QUICK_MODE && this.simRungCounter >= Math.max(QUICK_STEP_CAP, 10)) { ds.phase = 'done'; break; }
+        }
+
+        // Compute gap to preset and present below-preset bar as an open question for Jeremy (ruling #2)
+        if (C.candidate_60) {
+          C.preset_gap = computePresetGap(C.candidate_60);
+          C.below_preset_decision = {
+            status: 'open_question_for_jeremy',
+            resolved: false,
+            preset_passed: false,
+            message: 'S26 preset floor failed T60. A valid passing bar was found below the preset; whether to accept a below-preset bar is an open question for Jeremy and is NOT a pass at the preset.',
+            highest_passing_rung: clone(C.candidate_60),
+            preset_gap: clone(C.preset_gap)
+          };
+        } else {
+          C.preset_gap = null;
+          C.below_preset_decision = {
+            status: 'open_question_for_jeremy',
+            resolved: false,
+            preset_passed: false,
+            message: 'S26 preset floor failed T60 and no passing rung was found down to the S24 0.35x baseline. Open question for Jeremy.',
+            highest_passing_rung: null,
+            preset_gap: null
+          };
+        }
+        await this.logRecord('preset_gap_report', {
+          floor_passed: false,
+          search_direction: 'step_down',
+          highest_passing_rung: C.candidate_60,
+          preset_gap: C.preset_gap,
+          below_preset_decision: C.below_preset_decision
+        });
+      }
+
+      // Main Interleaved Round-Robin Search Loop (Addendum #1) — only when floor passed
       C.stage = 'search';
+      if (C.search_direction !== 'climb') {
+        for (const a of C.axes) a.active = false;
+        C.downwardQ.active = false;
+      }
       while (true) {
         if (this.stopRequested || this.pauseRequested) {
           return this.pauseAndShow('Paused by user.');
@@ -5044,7 +5594,7 @@
         const label = 'Rung ' + (this.simRungCounter + 1) + ' · ' + cfg.label + ' (' + ax.status + ')';
         const t0 = performance.now();
         this.nextRungSearch = { rr_cursor: cursorBeforeRung, sim_rung_counter: this.simRungCounter };
-        const res = await this.evaluateRung(candS, label, { T60: true, T120: C.t120_status === 'active' && !C.downwardQ.needed });
+        const res = await this.evaluateRung(candS, label, { T60: true, T120: false });
         C.active_search_ms += (performance.now() - t0);
         this.simRungCounter++;
 
@@ -6200,16 +6750,22 @@
       }
       $('sumBridgeBloom').textContent = BRIDGE_BLOOM_LABEL;
 
-      $('bar60Body').textContent = fmtBar(C.bar60, C.candidate_60, null);
-      $('bar120Body').textContent = fmtBar(C.bar120, C.candidate_120, C.t120_status);
+      let bar60Text = fmtBar(C.bar60, C.candidate_60, null);
+      if (C.floor_passed === false) {
+        const gapSum = C.preset_gap && C.preset_gap.overall ? C.preset_gap.overall.summary : 'No passing rung found below preset';
+        bar60Text = 'BELOW S26 PRESET — OPEN QUESTION FOR JEREMY (NOT a pass at the preset)\n' +
+          'Gap to preset: ' + gapSum + '\n' + bar60Text;
+      }
+      $('bar60Body').textContent = bar60Text;
+      $('bar120Body').textContent = CONFIG.NOT_MEASURABLE_120 + '\n' + CONFIG.NATIVE_CONFIRM_NOTE;
 
       // Graphics menu table (Section 9)
       const menuRows = [
         ['Low', 'S24 0.35x (q=0)', 'res ' + CONFIG.LOW_S24_035X.res + ', lights ' + CONFIG.LOW_S24_035X.lights],
         ['Medium', 'q = 0.5', 'res ' + settingsAtQ(0.5).res + ', lights ' + settingsAtQ(0.5).lights],
         ['High (Default / Floor)', 'S26 Preset (a9aefc18fc714399)', 'res ' + CONFIG.PRESET.res + ', lights ' + CONFIG.PRESET.lights],
-        ['Ultra', 'BAR60', C.bar60 && C.bar60.status === 'ESTABLISHED' ? ('res ' + C.bar60.settings.res + ', x' + C.bar60.settings.contentMul) : 'Pending Run 2'],
-        ['120 fps mode', 'BAR120', C.t120_status === CONFIG.NOT_MEASURABLE_120 ? CONFIG.NOT_MEASURABLE_120 : (C.bar120 && C.bar120.status === 'ESTABLISHED' ? 'Established' : 'Pending Run 3')]
+        ['Ultra', 'BAR60', C.floor_passed === false ? 'Open question for Jeremy (below preset)' : (C.bar60 && C.bar60.status === 'ESTABLISHED' ? ('res ' + C.bar60.settings.res + ', x' + C.bar60.settings.contentMul) : 'Pending Run 2')],
+        ['120 fps mode', 'BAR120', CONFIG.NOT_MEASURABLE_120]
       ];
       $('menuTable').innerHTML = '<tr><th>Menu Tier</th><th>Source</th><th>Summary</th></tr>' +
         menuRows.map((r) => '<tr><td><b>' + r[0] + '</b></td><td>' + r[1] + '</td><td>' + r[2] + '</td></tr>').join('');
@@ -6273,16 +6829,21 @@
         hold_fails: cp.hold_fails || null,
         hold_log: cp.hold_log || [],
         pending_restart: cp.pending_restart || null,
+        lighting: computeLightTiers((cp.candidate_60 && cp.candidate_60.lights) || (cp.S && cp.S.lights) || CONFIG.PRESET.lights),
+        floor_passed: cp.floor_passed === undefined ? null : cp.floor_passed,
+        search_direction: cp.search_direction || null,
+        preset_gap: cp.preset_gap || null,
+        below_preset_decision: cp.below_preset_decision || null,
         candidate_60: cp.candidate_60,
-        candidate_120: cp.candidate_120,
+        candidate_120: null,
         bar60: cp.bar60,
-        bar120: cp.bar120,
+        bar120: { status: CONFIG.NOT_MEASURABLE_120, note: CONFIG.NATIVE_CONFIRM_NOTE },
         graphics_menu: {
           Low: CONFIG.LOW_S24_035X,
           Medium: settingsAtQ(0.5),
           High: CONFIG.PRESET,
-          Ultra: cp.bar60 || null,
-          Mode120: cp.bar120 || null
+          Ultra: cp.floor_passed === false ? null : (cp.bar60 || null),
+          Mode120: CONFIG.NOT_MEASURABLE_120
         },
         hash_chain_tip: cp.last_record_hash,
         record_count: records.length,
