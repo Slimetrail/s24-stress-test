@@ -30,7 +30,7 @@
   // CENTRALIZED CONFIG BLOCK (all thresholds & constants in one place)
   // ==========================================================================
   const CONFIG = {
-    BUILD_ID: 's26-true-test-v0.9.3',
+    BUILD_ID: 's26-true-test-v0.9.4',
     SPEC_SHA256: '088c05218d99f0267e72730bbdac21915bd53328b14ccb9393e41c1dbb220d51',
     CREDITS: 'Designed and created by SlimeTrail Productions',
     BRIDGE_PRESET_HASH: 'a9aefc18fc714399',
@@ -615,7 +615,8 @@
       layout(location=2) in vec2 aUv;
       uniform mat4 uVP;
       uniform mat4 uLightVP;
-      uniform vec4 uInstPosScale;
+      uniform mat4 uModel;
+      uniform vec4 uUvScaleOff;
       uniform vec4 uInstColor;
       out vec3 vWorld;
       out vec3 vNorm;
@@ -623,10 +624,45 @@
       out vec4 vColor;
       out vec4 vShadowPos;
       void main() {
-        vec3 w = aPos * uInstPosScale.w + uInstPosScale.xyz;
+        vec3 w = (uModel * vec4(aPos, 1.0)).xyz;
         vWorld = w;
-        vNorm = normalize(aNorm);
-        vUv = aUv;
+        vNorm = normalize(mat3(uModel) * aNorm);
+        vUv = aUv * uUvScaleOff.xy + uUvScaleOff.zw;
+        vColor = uInstColor;
+        vShadowPos = uLightVP * vec4(w, 1.0);
+        gl_Position = uVP * vec4(w, 1.0);
+      }`,
+    skinVS: `#version 300 es
+      precision highp float;
+      layout(location=0) in vec3 aPos;
+      layout(location=1) in vec3 aNorm;
+      layout(location=2) in vec4 aJoints;
+      layout(location=3) in vec4 aWeights;
+      uniform sampler2D uBoneTex;
+      uniform int uCharIdx;
+      uniform mat4 uVP;
+      uniform mat4 uLightVP;
+      uniform vec4 uInstColor;
+      out vec3 vWorld;
+      out vec3 vNorm;
+      out vec2 vUv;
+      out vec4 vColor;
+      out vec4 vShadowPos;
+      mat4 boneMat(int bi) {
+        int x = bi * 4;
+        return mat4(
+          texelFetch(uBoneTex, ivec2(x,     uCharIdx), 0),
+          texelFetch(uBoneTex, ivec2(x + 1, uCharIdx), 0),
+          texelFetch(uBoneTex, ivec2(x + 2, uCharIdx), 0),
+          texelFetch(uBoneTex, ivec2(x + 3, uCharIdx), 0)
+        );
+      }
+      void main() {
+        mat4 M = boneMat(int(aJoints.x + 0.5)) * aWeights.x + boneMat(int(aJoints.y + 0.5)) * aWeights.y;
+        vec3 w = (M * vec4(aPos, 1.0)).xyz;
+        vWorld = w;
+        vNorm = normalize(mat3(M) * aNorm);
+        vUv = aPos.xy * 2.2;
         vColor = uInstColor;
         vShadowPos = uLightVP * vec4(w, 1.0);
         gl_Position = uVP * vec4(w, 1.0);
@@ -642,6 +678,10 @@
       uniform sampler2D uAlbedo;
       uniform sampler2D uLightTex;
       uniform sampler2DShadow uShadowMap;
+      uniform sampler2D uNormalMap;
+      uniform sampler2D uFoliageTex;
+      uniform sampler2D uGlassTex;
+      uniform sampler2D uSmokeTex;
       uniform vec3 uCamPos;
       uniform vec3 uFogColor;
       uniform float uFogDensity;
@@ -649,6 +689,7 @@
       uniform int uPcfTaps;
       uniform int uPbrLevel;
       uniform int uSceneKind; // 0=A, 1=B, 2=C, 3=BRIDGE
+      uniform int uMatType;   // 0=stone/POM, 1=foliage, 2=water, 3=glass, 4=emissive, 5=terrain, 6=character, 7=sky, 8=lightshaft/mist
       uniform float uTime;
       out vec4 fragColor;
 
@@ -671,44 +712,184 @@
       }
 
       void main() {
-        vec2 uv = vUv;
         vec3 V = normalize(uCamPos - vWorld);
         vec3 N = normalize(vNorm);
-        // Parallax-like offset in Scene A (POM corridor walls)
-        if (uSceneKind == 0 && uPbrLevel >= 2) {
-          float h = texture(uAlbedo, uv * 2.0).a;
-          uv += V.xy * (h * 0.03);
-        }
-        vec4 tex = texture(uAlbedo, uv);
-        if (uSceneKind == 1 && vColor.a < 0.9 && tex.a < 0.35) discard;
-        vec3 base = tex.rgb * vColor.rgb;
-        float rough = clamp(0.35 + 0.4 * (1.0 - tex.a), 0.12, 0.95);
-        float metal = (uPbrLevel >= 3) ? 0.35 : 0.15;
+        float dist = length(uCamPos - vWorld);
 
-        vec3 sunDir = normalize(vec3(0.45, 0.8, 0.35));
+        // 7) Sky dome
+        if (uMatType == 7) {
+          float h = clamp(normalize(vWorld - uCamPos).y, -0.05, 1.0);
+          vec3 dir = normalize(vWorld - uCamPos);
+          if (uSceneKind == 1) {
+            vec3 horizon = vec3(0.68, 0.76, 0.80);
+            vec3 zenith = vec3(0.18, 0.36, 0.58);
+            vec3 sky = mix(horizon, zenith, pow(max(h, 0.0), 0.65));
+            vec3 sunD = normalize(vec3(0.55, 0.42, -0.72));
+            float sdot = max(dot(dir, sunD), 0.0);
+            sky += vec3(1.0, 0.88, 0.65) * (pow(sdot, 18.0) * 0.35 + pow(sdot, 160.0) * 1.1);
+            fragColor = vec4(sky, 1.0);
+          } else {
+            vec3 horizon = vec3(0.11, 0.08, 0.18);
+            vec3 zenith = vec3(0.02, 0.025, 0.06);
+            vec3 sky = mix(horizon, zenith, pow(max(h, 0.0), 0.55));
+            fragColor = vec4(sky, 1.0);
+          }
+          return;
+        }
+
+        // 8) Volumetric light shafts & mist sheets
+        if (uMatType == 8) {
+          float edgeX = sin(clamp(vUv.x, 0.0, 1.0) * 3.14159265);
+          float edgeY = sin(clamp(vUv.y, 0.0, 1.0) * 3.14159265);
+          float noise = texture(uSmokeTex, vec2(vUv.x * 1.4 + uTime * 0.03, vUv.y * 0.8 - uTime * 0.02)).a;
+          float a = edgeX * edgeY * (0.45 + 0.55 * noise) * vColor.a;
+          if (a < 0.005) discard;
+          fragColor = vec4(vColor.rgb, clamp(a, 0.0, 0.65));
+          return;
+        }
+
+        // 4) Emissive (torch flames, watchtower beacon, spell core/rings/beams, glowing blades)
+        if (uMatType == 4) {
+          float pulse = 0.88 + 0.12 * sin(uTime * 9.0 + vWorld.x * 3.1 + vWorld.z * 2.3);
+          vec3 col = vColor.rgb * pulse;
+          float fogF = 1.0 - exp(-dist * uFogDensity * 0.45);
+          col = mix(col, uFogColor, clamp(fogF, 0.0, 0.55));
+          fragColor = vec4(col, vColor.a);
+          return;
+        }
+
+        // 3) Stained / translucent leaded glass
+        if (uMatType == 3) {
+          vec4 g = texture(uGlassTex, vUv);
+          float fres = pow(1.0 - abs(dot(N, V)), 2.2);
+          vec3 col = g.rgb * vColor.rgb * (0.78 + 0.45 * fres) + vec3(0.32, 0.24, 0.14) * fres;
+          float fogF = 1.0 - exp(-dist * uFogDensity);
+          col = mix(col, uFogColor, clamp(fogF, 0.0, 0.72));
+          fragColor = vec4(col, clamp(g.a * vColor.a, 0.22, 0.96));
+          return;
+        }
+
+        // 2) Reflective valley water surface with procedural multi-octave ripples
+        if (uMatType == 2) {
+          vec2 p = vWorld.xz;
+          float wx = cos(p.x * 1.7 + p.y * 0.6 + uTime * 1.9) * 0.055
+                   + cos(p.x * 3.9 - p.y * 2.4 - uTime * 2.6) * 0.032
+                   + sin(p.x * 7.2 + p.y * 5.1 + uTime * 3.4) * 0.016;
+          float wz = sin(p.y * 1.9 - p.x * 0.5 + uTime * 1.7) * 0.055
+                   + sin(p.y * 4.3 + p.x * 2.1 - uTime * 2.3) * 0.032
+                   + cos(p.y * 6.8 - p.x * 4.7 + uTime * 3.1) * 0.016;
+          vec3 wN = normalize(vec3(wx, 1.0, wz));
+          float fres = clamp(0.08 + 0.88 * pow(1.0 - max(dot(wN, V), 0.0), 4.0), 0.0, 1.0);
+          vec3 sunD = normalize(vec3(0.55, 0.42, -0.72));
+          vec3 Hw = normalize(sunD + V);
+          float glint = pow(max(dot(wN, Hw), 0.0), 140.0) * 1.8;
+          vec3 deep = vec3(0.03, 0.16, 0.24);
+          vec3 refl = vec3(0.42, 0.58, 0.72);
+          vec3 col = mix(deep, refl, fres) + vec3(1.0, 0.90, 0.70) * glint;
+          float fogF = 1.0 - exp(-dist * uFogDensity);
+          col = mix(col, uFogColor, clamp(fogF, 0.0, 0.75));
+          fragColor = vec4(col, vColor.a);
+          return;
+        }
+
+        vec2 uv = vUv;
+        vec3 T = normalize(abs(N.y) < 0.9 ? cross(vec3(0.0, 1.0, 0.0), N) : cross(vec3(1.0, 0.0, 0.0), N));
+        vec3 B = cross(N, T);
+
+        // 0) Real multi-step Parallax Occlusion Mapping (POM) on stone walls/floor/ceiling
+        if (uMatType == 0 && uPbrLevel >= 2) {
+          vec3 vt = vec3(dot(V, T), dot(V, B), max(abs(dot(V, N)), 0.22));
+          vec2 delta = (vt.xy / vt.z) * (uSceneKind == 0 ? 0.048 : 0.028) / 6.0;
+          vec2 curUv = uv;
+          float curLayer = 1.0;
+          float hVal = texture(uAlbedo, curUv).a;
+          for (int s = 0; s < 6; s++) {
+            if (curLayer <= hVal) break;
+            curUv -= delta;
+            hVal = texture(uAlbedo, curUv).a;
+            curLayer -= 1.0 / 6.0;
+          }
+          uv = curUv;
+        }
+
+        vec3 base;
+        float rough;
+        float metal;
+
+        if (uMatType == 1) {
+          // Alpha-tested foliage (trees & grass)
+          vec4 ftex = texture(uFoliageTex, uv);
+          if (ftex.a < 0.35) discard;
+          base = ftex.rgb * vColor.rgb;
+          rough = 0.72;
+          metal = 0.02;
+        } else if (uMatType == 5) {
+          // Terrain & mountains: height + slope grounded biome shading
+          vec4 stex = texture(uAlbedo, uv * 0.45);
+          float slope = 1.0 - clamp(N.y, 0.0, 1.0);
+          vec3 grass = vec3(0.24, 0.39, 0.20) * (0.78 + 0.35 * stex.r);
+          vec3 shore = vec3(0.38, 0.35, 0.26) * (0.82 + 0.25 * stex.r);
+          vec3 rock = vec3(0.36, 0.35, 0.33) * (0.72 + 0.45 * stex.r);
+          vec3 snow = vec3(0.78, 0.82, 0.86);
+          vec3 colT = mix(shore, grass, smoothstep(0.1, 1.4, vWorld.y));
+          colT = mix(colT, rock, smoothstep(0.18, 0.48, slope));
+          colT = mix(colT, snow, smoothstep(13.0, 22.0, vWorld.y) * (1.0 - slope * 0.5));
+          base = colT;
+          rough = mix(0.84, 0.58, smoothstep(13.0, 22.0, vWorld.y));
+          metal = 0.05;
+        } else if (uMatType == 6) {
+          // Skinned humanoid armor/cloth material
+          vec4 stex = texture(uAlbedo, uv);
+          base = vColor.rgb * (0.72 + 0.38 * stex.r);
+          rough = 0.32;
+          metal = (uPbrLevel >= 3) ? 0.55 : 0.38;
+        } else {
+          // Stone / masonry architecture with tangent-space normal map
+          vec4 tex = texture(uAlbedo, uv);
+          vec3 tn = texture(uNormalMap, uv).xyz * 2.0 - 1.0;
+          N = normalize(T * tn.x * 0.75 + B * tn.y * 0.75 + N);
+          base = tex.rgb * vColor.rgb;
+          rough = clamp(0.42 + 0.42 * (1.0 - tex.a), 0.16, 0.94);
+          metal = (uPbrLevel >= 3) ? 0.28 : 0.12;
+        }
+
+        vec3 sunDir = (uSceneKind == 1) ? normalize(vec3(0.55, 0.48, -0.68)) : normalize(vec3(0.35, 0.82, 0.45));
         float sh = sampleShadow(vShadowPos);
         float ndl = max(dot(N, sunDir), 0.0);
         vec3 H = normalize(sunDir + V);
         float specPow = mix(64.0, 8.0, rough);
         float spec = pow(max(dot(N, H), 0.0), specPow) * (0.2 + 0.8 * metal);
-        vec3 col = base * (0.18 + 0.65 * ndl * sh) + vec3(spec * sh * 0.4);
+        float amb = (uSceneKind == 0) ? 0.06 : (uSceneKind == 1 ? 0.30 : 0.14);
+        float dirK = (uSceneKind == 0) ? 0.22 : (uSceneKind == 1 ? 0.85 : 0.42);
+        vec3 col = base * (amb + dirK * ndl * sh) + vec3(spec * sh * 0.42);
 
-        // Multi-light loop via RGBA32F light data texture (up to 512 lights)
+        if (uMatType == 6) {
+          // Subtle rim light on skinned combat characters so silhouettes read crisply
+          float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0);
+          col += vec3(0.42, 0.52, 0.75) * rim * 0.45;
+        }
+
+        // Multi-light loop via RGBA32F light data texture (up to 512 lights, torch flicker in Scene A)
         int maxL = min(uNumLights, 512);
+        float extraScale = 1.0 / max(float(maxL - 12), 1.0);
         for (int i = 0; i < 512; i++) {
           if (i >= maxL) break;
           vec4 lp = texelFetch(uLightTex, ivec2(i, 0), 0);
           vec4 lc = texelFetch(uLightTex, ivec2(i, 1), 0);
           vec3 d = lp.xyz - vWorld;
-          float dist2 = dot(d, d) + 0.25;
-          float att = lc.w / (1.0 + dist2 * 0.08);
-          if (att > 0.004) {
+          float dist2 = dot(d, d) + 0.35;
+          float flick = (uSceneKind == 0) ? (0.80 + 0.20 * sin(uTime * 11.3 + float(i) * 2.7) * cos(uTime * 6.9 + float(i))) : 1.0;
+          float heroGain = (i < 12) ? (uSceneKind == 0 ? 0.36 : (uSceneKind == 2 ? 0.30 : 0.16)) : (0.14 * extraScale);
+          float falloff = (uSceneKind == 0) ? 0.34 : (uSceneKind == 2 ? 0.24 : 0.18);
+          float att = (lc.w * flick * heroGain) / (1.0 + dist2 * falloff);
+          if (att > 0.002) {
             vec3 L = d * inversesqrt(dist2);
             float ndli = max(dot(N, L), 0.0);
-            col += base * lc.rgb * (ndli * att);
+            float shTerm = (uSceneKind == 0 && i < 4) ? (0.22 + 0.78 * sh) : 1.0;
+            col += base * lc.rgb * (ndli * att * shTerm);
             if (uPbrLevel >= 2) {
               vec3 Hi = normalize(L + V);
-              col += lc.rgb * pow(max(dot(N, Hi), 0.0), specPow) * att * 0.25;
+              col += lc.rgb * pow(max(dot(N, Hi), 0.0), specPow) * att * shTerm * 0.22;
             }
           }
         }
@@ -731,15 +912,17 @@
           vec3 env = mix(vec3(0.20, 0.16, 0.12), vec3(0.55, 0.68, 0.82), clamp(reflected.y * 0.5 + 0.5, 0.0, 1.0));
           col = col * (0.88 + 0.12 * (d3.r + d4.g));
           col += vec3(1.0, 0.83, 0.60) * ggx * ndl * sh * 0.20;
-          col += (env * base * 0.55 + env * fres * 0.32);
+          float envK = (uSceneKind == 0) ? 0.22 : (uSceneKind == 2 ? 0.28 : 0.45);
+          col += (env * base * envK + env * fres * (envK * 0.55));
         }
 
         // Distance & volumetric-style fog
-        float dist = length(uCamPos - vWorld);
         float fogF = 1.0 - exp(-dist * uFogDensity);
         if (uSceneKind == 1) {
-          float shaft = 0.5 + 0.5 * sin(vWorld.x * 0.25 + uTime * 0.7);
-          col = mix(col, uFogColor + vec3(0.08, 0.09, 0.06) * shaft, clamp(fogF, 0.0, 0.92));
+          float shaft = 0.5 + 0.5 * sin(vWorld.x * 0.18 + vWorld.z * 0.12 + uTime * 0.6);
+          float lowMist = clamp(1.0 - (vWorld.y - 0.5) * 0.14, 0.0, 1.0);
+          float fTot = clamp(fogF + lowMist * 0.22 * (1.0 - exp(-dist * 0.035)), 0.0, 0.92);
+          col = mix(col, uFogColor + vec3(0.10, 0.10, 0.06) * shaft, fTot);
         } else {
           col = mix(col, uFogColor, clamp(fogF, 0.0, 0.85));
         }
@@ -749,9 +932,32 @@
       precision highp float;
       layout(location=0) in vec3 aPos;
       uniform mat4 uLightVP;
-      uniform vec4 uInstPosScale;
+      uniform mat4 uModel;
       void main() {
-        vec3 w = aPos * uInstPosScale.w + uInstPosScale.xyz;
+        vec3 w = (uModel * vec4(aPos, 1.0)).xyz;
+        gl_Position = uLightVP * vec4(w, 1.0);
+      }`,
+    skinShadowVS: `#version 300 es
+      precision highp float;
+      layout(location=0) in vec3 aPos;
+      layout(location=1) in vec3 aNorm;
+      layout(location=2) in vec4 aJoints;
+      layout(location=3) in vec4 aWeights;
+      uniform sampler2D uBoneTex;
+      uniform int uCharIdx;
+      uniform mat4 uLightVP;
+      mat4 boneMat(int bi) {
+        int x = bi * 4;
+        return mat4(
+          texelFetch(uBoneTex, ivec2(x,     uCharIdx), 0),
+          texelFetch(uBoneTex, ivec2(x + 1, uCharIdx), 0),
+          texelFetch(uBoneTex, ivec2(x + 2, uCharIdx), 0),
+          texelFetch(uBoneTex, ivec2(x + 3, uCharIdx), 0)
+        );
+      }
+      void main() {
+        mat4 M = boneMat(int(aJoints.x + 0.5)) * aWeights.x + boneMat(int(aJoints.y + 0.5)) * aWeights.y;
+        vec3 w = (M * vec4(aPos, 1.0)).xyz;
         gl_Position = uLightVP * vec4(w, 1.0);
       }`,
     shadowFS: `#version 300 es
@@ -763,11 +969,29 @@
       layout(location=1) in vec4 aCol;
       uniform mat4 uVP;
       uniform float uPointSize;
+      uniform float uTime;
+      uniform int uSceneKind;
       out vec4 vCol;
       void main() {
+        vec3 p = aPos;
+        if (uSceneKind == 0) {
+          float ph = fract(uTime * 0.9 + aPos.x * 1.7 + aPos.z * 0.43 + aPos.y * 0.7);
+          p.y += ph * 0.32;
+          p.x += sin(uTime * 5.0 + aPos.z * 2.0 + ph * 6.28) * 0.05;
+        } else if (uSceneKind == 1) {
+          p.x += sin(uTime * 0.4 + aPos.z * 0.3) * 0.6;
+          p.y += cos(uTime * 0.3 + aPos.x * 0.2) * 0.25;
+        } else if (uSceneKind == 2) {
+          vec3 ctr = vec3(0.0, 2.1, 0.4);
+          vec3 rel = p - ctr;
+          float ang = uTime * 1.4 + length(rel) * 0.7;
+          float ca = cos(ang), sa = sin(ang);
+          p = ctr + vec3(rel.x * ca - rel.z * sa, rel.y + sin(uTime * 3.5 + rel.x * 2.0) * 0.12, rel.x * sa + rel.z * ca);
+        }
         vCol = aCol;
-        gl_Position = uVP * vec4(aPos, 1.0);
-        gl_PointSize = clamp(uPointSize / max(gl_Position.w, 1.0), 2.0, 48.0);
+        gl_Position = uVP * vec4(p, 1.0);
+        float maxSz = uSceneKind == 1 ? 10.0 : (uSceneKind == 0 ? 18.0 : 24.0);
+        gl_PointSize = clamp(uPointSize / max(gl_Position.w, 1.0), 1.5, maxSz);
       }`,
     particleFS: `#version 300 es
       precision mediump float;
@@ -777,7 +1001,8 @@
         vec2 p = gl_PointCoord * 2.0 - 1.0;
         float r2 = dot(p, p);
         if (r2 > 1.0) discard;
-        float a = (1.0 - r2) * vCol.a;
+        float soft = (1.0 - r2) * (1.0 - r2);
+        float a = soft * vCol.a;
         fragColor = vec4(vCol.rgb * a, a);
       }`,
     postVS: `#version 300 es
@@ -979,16 +1204,28 @@
       this.extAniso = null;
       this.gpuName = 'not measured';
       this.progs = {};
-      this.mesh = null;
+      this.meshes = {};
+      this.terrainMeshes = [];
+      this.skinMesh = null;
+      this.boneTex = null;
+      this.boneTexChars = 0;
+      this.boneData = null;
+      this.boneWorld = null;
+      this.boneLoc = null;
       this.fbo = null;
+      this.bloomFbo = null;
       this.shadowFbo = null;
       this.probeFbo = null;
       this.lightTex = null;
       this.albedoTex = null;
+      this.normalTex = null;
+      this.foliageTex = null;
+      this.glassTex = null;
+      this.smokeTex = null;
       this.particleVao = null;
       this.particleBuf = null;
-      this.particleData = null;
       this.particleCount = 0;
+      this.particleScene = null;
       this.streamBufs = [];
       this.streamBytesThisLoop = 0;
       this.appliedS = null;
@@ -1024,7 +1261,9 @@
       this.maxTexSize = gl.getParameter(gl.MAX_TEXTURE_SIZE) || 2048;
 
       this.progs.scene = this.compileProgram(SHADERS.sceneVS, SHADERS.sceneFS);
+      this.progs.skin = this.compileProgram(SHADERS.skinVS, SHADERS.sceneFS);
       this.progs.shadow = this.compileProgram(SHADERS.shadowVS, SHADERS.shadowFS);
+      this.progs.skinShadow = this.compileProgram(SHADERS.skinShadowVS, SHADERS.shadowFS);
       this.progs.particle = this.compileProgram(SHADERS.particleVS, SHADERS.particleFS);
       this.progs.post = this.compileProgram(SHADERS.postVS, SHADERS.postFS);
       this.progs.bloomBright = this.compileProgram(SHADERS.postVS, SHADERS.bloomBrightFS);
@@ -1033,10 +1272,10 @@
       this.pendingTimerQueries = [];
       this.progs.probe = this.compileProgram(SHADERS.postVS, SHADERS.probeFS);
 
-      this.buildBaseMesh();
+      this.buildSceneLayouts();
+      this.buildMeshes();
       this.buildTextures();
       this.buildProbeFBO();
-      this.buildSceneLayouts();
       this.startSyntheticInput();
     }
 
@@ -1061,70 +1300,140 @@
       return p;
     }
 
-    buildBaseMesh() {
-      // Subdivided UV-sphere / faceted column mesh (~720 tris per draw call)
+    uploadMesh(data) {
       const gl = this.gl;
-      const segU = 18, segV = 20; // 18*20*2 = 720 triangles per draw
-      const verts = [];
-      const idx = [];
-      for (let v = 0; v <= segV; v++) {
-        const phi = (v / segV) * Math.PI;
-        for (let u = 0; u <= segU; u++) {
-          const th = (u / segU) * Math.PI * 2;
-          const x = Math.sin(phi) * Math.cos(th);
-          const y = Math.cos(phi);
-          const z = Math.sin(phi) * Math.sin(th);
-          verts.push(x, y, z, x, y, z, u / segU, v / segV);
-        }
-      }
-      for (let v = 0; v < segV; v++) {
-        for (let u = 0; u < segU; u++) {
-          const a = v * (segU + 1) + u;
-          const b = a + segU + 1;
-          idx.push(a, b, a + 1, a + 1, b, b + 1);
-        }
-      }
       const vao = gl.createVertexArray();
       gl.bindVertexArray(vao);
       const vbo = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);
+      gl.bufferData(gl.ARRAY_BUFFER, data.verts, gl.STATIC_DRAW);
       const ebo = gl.createBuffer();
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ebo);
-      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(idx), gl.STATIC_DRAW);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, data.indices, gl.STATIC_DRAW);
       gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 32, 0);
       gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 32, 12);
       gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 32, 24);
       gl.bindVertexArray(null);
-      this.mesh = { vao, indexCount: idx.length, trisPerDraw: idx.length / 3 };
+      return { vao, indexCount: data.indices.length, tris: data.tris };
     }
 
-    buildTextures() {
+    buildMeshes() {
+      const SC = window.S26TrueTestScenes;
       const gl = this.gl;
-      // Procedural grounded stone/foliage/armor texture (sized to preset tex or 256 in quick mode)
-      const sz = QUICK_MODE ? 128 : Math.min(this.maxTexSize, CONFIG.PRESET.tex);
-      const data = new Uint8Array(sz * sz * 4);
-      const rng = mulberry32(0x517E26);
-      for (let y = 0; y < sz; y++) {
-        for (let x = 0; x < sz; x++) {
-          const i = (y * sz + x) * 4;
-          const brick = ((x >> 4) + (y >> 4)) & 1;
-          const n = (rng() * 28) | 0;
-          const v = (brick ? 132 : 108) + n;
-          data[i] = v; data[i + 1] = v - 4; data[i + 2] = v - 10; data[i + 3] = 160 + (n * 3);
-        }
-      }
+      this.meshes = {
+        wallSlab:   this.uploadMesh(SC.buildBoxMesh(1, 1, 1, 4, 4, 4, 0.5)),
+        stoneBlock: this.uploadMesh(SC.buildBoxMesh(1, 1, 1, 2, 2, 2, 0.6)),
+        pillar:     this.uploadMesh(SC.buildCylinderMesh(1.0, 0.92, 1.0, 18, 6, true)),
+        arch:       this.uploadMesh(SC.buildArchMesh(5.6, 2.0, 0.52, 0.72, 18)),
+        torchBowl:  this.uploadMesh(SC.buildCylinderMesh(0.55, 1.0, 1.0, 12, 3, false)),
+        flameCore:  this.uploadMesh(SC.buildCylinderMesh(0.95, 0.05, 1.0, 10, 4, false)),
+        quad:       this.uploadMesh(SC.buildQuadMesh(1, 1)),
+        towerBody:  this.uploadMesh(SC.buildCylinderMesh(2.2, 1.85, 10.4, 20, 8, false)),
+        trunk:      this.uploadMesh(SC.buildCylinderMesh(1.0, 0.55, 1.0, 10, 4, false)),
+        foliageHi:  this.uploadMesh(SC.buildFoliageClusterMesh(0xF011, 24)),
+        foliageLo:  this.uploadMesh(SC.buildFoliageClusterMesh(0xF012, 8)),
+        waterPlane: this.uploadMesh(SC.buildGridPlaneMesh(44, 44, 24, 24, null, 0.15)),
+        mountainA:  this.uploadMesh(SC.buildMountainMesh(0xB101, 22, 28, 18, 10)),
+        mountainB:  this.uploadMesh(SC.buildMountainMesh(0xB202, 18, 22, 16, 8)),
+        skyDome:    this.uploadMesh(SC.buildSkyDomeMesh(140, 24, 12)),
+        arenaFloor: this.uploadMesh(SC.buildCylinderMesh(1.0, 1.0, 1.0, 36, 2, false)),
+        spellRing:  this.uploadMesh(SC.buildTorusMesh(1.0, 0.075, 28, 10)),
+        rockHi:     this.uploadMesh(SC.buildRockData(24, 32, 31)),  // 1536 tris
+        rockMed:    this.uploadMesh(SC.buildRockData(16, 24, 31)),  // 768 tris (exact game-scene.html rock)
+        rockLo:     this.uploadMesh(SC.buildRockData(8, 16, 37)),   // 256 tris
+        strip:      this.uploadMesh(SC.buildStripMesh(4096))
+      };
+
+      // Scene B terrain chunks: 3 real LOD levels per chunk (LOD0=24x24, LOD1=12x12, LOD2=6x6)
+      this.terrainMeshes = this.sceneData.B.terrainChunks.map((ch) => {
+        const hFn = (lx, lz) => SC.terrainHeightB(ch.cx + lx, ch.cz + lz);
+        return {
+          cx: ch.cx, cz: ch.cz,
+          model: SC.makeModel(ch.cx, 0, ch.cz, 0, 0, 0, 1, 1, 1),
+          lods: [
+            this.uploadMesh(SC.buildGridPlaneMesh(ch.size, ch.size, 24, 24, hFn, 0.16)), // 1152 tris
+            this.uploadMesh(SC.buildGridPlaneMesh(ch.size, ch.size, 12, 12, hFn, 0.16)), // 288 tris
+            this.uploadMesh(SC.buildGridPlaneMesh(ch.size, ch.size, 6, 6, hFn, 0.16))    // 72 tris
+          ]
+        };
+      });
+
+      // 56-bone GPU-skinned humanoid mesh from game-scene.html
+      const sd = SC.buildSkinMeshData();
+      const vao = gl.createVertexArray();
+      gl.bindVertexArray(vao);
+      const vbo = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+      gl.bufferData(gl.ARRAY_BUFFER, sd.posNorm, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+      gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+      const jbo = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, jbo);
+      gl.bufferData(gl.ARRAY_BUFFER, sd.joints, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, false, 0, 0);
+      const wbo = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, wbo);
+      gl.bufferData(gl.ARRAY_BUFFER, sd.weights, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 4, gl.FLOAT, false, 0, 0);
+      const ebo = gl.createBuffer();
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ebo);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, sd.indices, gl.STATIC_DRAW);
+      gl.bindVertexArray(null);
+      this.skinMesh = { vao, indexCount: sd.indices.length, tris: sd.tris };
+      this.boneTex = null;
+      this.boneTexChars = 0;
+    }
+
+    ensureBoneTex(numChars) {
+      const gl = this.gl;
+      const SC = window.S26TrueTestScenes;
+      const n = Math.max(6, numChars);
+      if (this.boneTex && this.boneTexChars === n) return;
+      if (this.boneTex) gl.deleteTexture(this.boneTex);
+      const nb = SC.SKEL.length;
+      const t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, nb * 4, n);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      this.boneTex = t;
+      this.boneTexChars = n;
+      this.boneData = new Float32Array(n * nb * 16);
+      this.boneWorld = new Float32Array(nb * 16);
+      this.boneLoc = new Float32Array(16);
+    }
+
+    makeMipTex(sz, data, clamp) {
+      const gl = this.gl;
       const tex = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, sz, sz, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
       gl.generateMipmap(gl.TEXTURE_2D);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      const wrap = clamp ? gl.CLAMP_TO_EDGE : gl.REPEAT;
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
       if (this.extAniso) {
         const maxA = gl.getParameter(this.extAniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT) || 1;
         gl.texParameterf(gl.TEXTURE_2D, this.extAniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(CONFIG.PRESET.aniso, maxA));
       }
-      this.albedoTex = tex;
+      return tex;
+    }
+
+    buildTextures() {
+      const gl = this.gl;
+      const SC = window.S26TrueTestScenes;
+      const sz = QUICK_MODE ? 128 : Math.min(this.maxTexSize, Math.min(1024, CONFIG.PRESET.tex));
+      const pat = SC.stonePattern(sz);
+      this.albedoTex = this.makeMipTex(sz, pat.col, false);
+      this.normalTex = this.makeMipTex(sz, pat.nrm, false);
+      const subSz = QUICK_MODE ? 128 : 512;
+      this.foliageTex = this.makeMipTex(subSz, SC.foliageData(subSz), true);
+      this.glassTex = this.makeMipTex(subSz, SC.stainedGlassData(subSz), true);
+      this.smokeTex = this.makeMipTex(subSz, SC.smokeData(subSz), false);
 
       // 512x2 RGBA32F light data texture (row 0 = xyz + radius, row 1 = rgb + intensity)
       const ltex = gl.createTexture();
@@ -1150,64 +1459,11 @@
     }
 
     buildSceneLayouts() {
-      const makeLayout = (sceneId, seed) => {
-        const rng = mulberry32(seed);
-        const objs = [];
-        const lights = new Float32Array(512 * 2 * 4);
-        for (let i = 0; i < 600; i++) {
-          let x, y, z, sc, r, g, b, a = 1.0;
-          if (sceneId === 'A') {
-            // Corridor pillars, walls, arches, torch sconces
-            const side = (i & 1) ? 1 : -1;
-            x = side * (3.2 + rng() * 3.5);
-            y = (rng() - 0.1) * 4.5;
-            z = 22 - (i % 60) * 0.85;
-            sc = 0.45 + rng() * 0.9;
-            r = 0.55 + rng() * 0.2; g = 0.48 + rng() * 0.18; b = 0.42 + rng() * 0.15;
-            if (i % 7 === 0) { r = 1.0; g = 0.55; b = 0.2; a = 0.45; } // flame/glass overdraw
-          } else if (sceneId === 'B') {
-            // Open valley terrain, rocks, foliage, water
-            x = (rng() - 0.5) * 70;
-            z = (rng() - 0.5) * 70;
-            y = -1.5 + Math.sin(x * 0.12) * Math.cos(z * 0.12) * 2.5 + rng() * 1.2;
-            sc = 0.6 + rng() * 2.2;
-            r = 0.34 + rng() * 0.18; g = 0.48 + rng() * 0.22; b = 0.32 + rng() * 0.15;
-            if (i % 5 === 0) { r = 0.25; g = 0.55; b = 0.28; a = 0.78; } // alpha-tested foliage
-          } else {
-            // Combat arena (C) or Bridge
-            const ang = rng() * Math.PI * 2;
-            const rad = 2.0 + rng() * 16.0;
-            x = Math.cos(ang) * rad;
-            z = Math.sin(ang) * rad;
-            y = 0.4 + rng() * 3.5;
-            sc = 0.35 + rng() * 0.85;
-            r = 0.45 + rng() * 0.35; g = 0.38 + rng() * 0.3; b = 0.48 + rng() * 0.35;
-            if (i % 4 === 0) { r = 0.95; g = 0.35; b = 0.85; a = 0.55; } // spell burst
-          }
-          objs.push({ x, y, z, sc, r, g, b, a });
-        }
-        for (let i = 0; i < 512; i++) {
-          const p = i * 4;
-          const c = (512 + i) * 4;
-          if (sceneId === 'A') {
-            lights[p] = ((i & 1) ? 2.6 : -2.6); lights[p + 1] = 2.4; lights[p + 2] = 20 - (i % 40) * 1.1; lights[p + 3] = 8.0;
-            lights[c] = 1.0; lights[c + 1] = 0.58 + rng() * 0.2; lights[c + 2] = 0.22; lights[c + 3] = 1.4;
-          } else if (sceneId === 'B') {
-            lights[p] = (rng() - 0.5) * 60; lights[p + 1] = 2 + rng() * 8; lights[p + 2] = (rng() - 0.5) * 60; lights[p + 3] = 14.0;
-            lights[c] = 0.75; lights[c + 1] = 0.88; lights[c + 2] = 1.0; lights[c + 3] = 0.9;
-          } else {
-            const ang = (i / 512) * Math.PI * 12;
-            const rad = 2 + (i % 14);
-            lights[p] = Math.cos(ang) * rad; lights[p + 1] = 1.5 + (i % 4); lights[p + 2] = Math.sin(ang) * rad; lights[p + 3] = 10.0;
-            lights[c] = 0.6 + rng() * 0.4; lights[c + 1] = 0.35 + rng() * 0.5; lights[c + 2] = 0.9; lights[c + 3] = 1.2;
-          }
-        }
-        return { objs, lights };
-      };
-      this.sceneData.A = makeLayout('A', CONFIG.SCENES.A.seed);
-      this.sceneData.B = makeLayout('B', CONFIG.SCENES.B.seed);
-      this.sceneData.C = makeLayout('C', CONFIG.SCENES.C.seed);
-      this.sceneData.BRIDGE = makeLayout('BRIDGE', CONFIG.SCENES.BRIDGE.seed);
+      const SC = window.S26TrueTestScenes;
+      this.sceneData.A = SC.buildSceneA(CONFIG.SCENES.A.seed);
+      this.sceneData.B = SC.buildSceneB(CONFIG.SCENES.B.seed);
+      this.sceneData.C = SC.buildSceneC(CONFIG.SCENES.C.seed);
+      this.sceneData.BRIDGE = this.sceneData.A;
     }
 
     ensureFBOs(S) {
@@ -1286,26 +1542,17 @@
       }
     }
 
-    ensureParticles(count) {
+    ensureParticles(count, sceneId) {
       const gl = this.gl;
-      const target = QUICK_MODE ? Math.min(count, 400) : count;
-      if (this.particleVao && this.particleCount === target) return;
+      const SC = window.S26TrueTestScenes;
+      const sc = sceneId || this.activeScene || 'A';
+      const target = QUICK_MODE ? Math.min(count, 600) : count;
+      if (this.particleVao && this.particleCount === target && this.particleScene === sc) return;
       if (this.particleVao) {
         gl.deleteVertexArray(this.particleVao);
         gl.deleteBuffer(this.particleBuf);
       }
-      const arr = new Float32Array(target * 7);
-      const rng = mulberry32(0x9A17C1E);
-      for (let i = 0; i < target; i++) {
-        const o = i * 7;
-        arr[o] = (rng() - 0.5) * 24;
-        arr[o + 1] = 0.2 + rng() * 6.0;
-        arr[o + 2] = (rng() - 0.5) * 24;
-        arr[o + 3] = 0.7 + rng() * 0.3;
-        arr[o + 4] = 0.4 + rng() * 0.5;
-        arr[o + 5] = 0.2 + rng() * 0.8;
-        arr[o + 6] = 0.45 + rng() * 0.4;
-      }
+      const arr = SC.buildSceneParticles(sc, target, this.sceneData[sc]);
       const vao = gl.createVertexArray();
       gl.bindVertexArray(vao);
       const buf = gl.createBuffer();
@@ -1317,13 +1564,14 @@
       this.particleVao = vao;
       this.particleBuf = buf;
       this.particleCount = target;
+      this.particleScene = sc;
     }
 
     applySettings(S, sceneId) {
       this.appliedS = clone(S);
       this.activeScene = sceneId || this.activeScene;
       this.ensureFBOs(S);
-      this.ensureParticles(S.particles);
+      this.ensureParticles(S.particles, this.activeScene);
 
       // Upload scene lights into RGBA32F texture
       const gl = this.gl;
@@ -1374,14 +1622,12 @@
       if (this.synthInputTimer) return;
       let idx = 0;
       this.synthInputTimer = setInterval(() => {
-        // Internal 30 Hz synthetic game-input vector (never synthetic DOM touch events per Section 4)
         this.synthInputRing[idx % 60] = Math.sin(idx * 0.21) * 0.5 + 0.5;
         idx++;
       }, 33);
     }
 
     runMainThreadSkinning(charCount, tSec) {
-      // Main-thread character skinning workload (bone transforms + vertex blend for S.chars)
       const bonesPerChar = 16;
       const vertsPerChar = 180;
       let acc = 0;
@@ -1407,7 +1653,6 @@
       const sc = CONFIG.SCENES[sceneId] || CONFIG.SCENES.A;
       const bytes = QUICK_MODE ? Math.min(sc.streamBytesPerLoop, 64 * 1024) : sc.streamBytesPerLoop;
       if (bytes <= 0) { this.streamBytesThisLoop = 0; return 0; }
-      // Allocate & release a chunk buffer + small texture sub-upload to exercise streaming
       const chunk = new Uint8Array(bytes);
       chunk[0] = (Date.now() & 0xff);
       this.streamBufs.push(chunk);
@@ -1534,9 +1779,9 @@
 
     renderSceneFrame(sceneId, S, tSec, hudInfo) {
       const gl = this.gl;
+      const SC = window.S26TrueTestScenes;
       if (!gl || this.contextLost) return null;
 
-      // Harvest any completed async GPU timer queries (no stall)
       this.harvestTimerQueries();
 
       let timerQ = null;
@@ -1545,7 +1790,7 @@
         gl.beginQuery(this.extTimer.TIME_ELAPSED_EXT, timerQ);
       }
 
-      // Main-thread character skinning
+      // Main-thread character skinning workload
       this.runMainThreadSkinning(S.chars, tSec);
 
       const sd = this.sceneData[sceneId] || this.sceneData.A;
@@ -1554,87 +1799,391 @@
       const proj = perspective(55 * Math.PI / 180, aspect, 0.3, 300);
       const view = lookAt(cam.eye, cam.ctr, [0, 1, 0]);
       const vp = mul4(proj, view);
-      const lightVP = mul4(perspective(75 * Math.PI / 180, 1, 1, 120), lookAt([18, 28, 16], [0, 0, 0], [0, 1, 0]));
 
-      // In quick mode (SwiftShader on box), scale draw submission count down so headless check finishes fast;
-      // in normal phone mode, submit exact S.draws.
-      const submitDraws = QUICK_MODE ? Math.min(S.draws, 28) : S.draws;
-      const shadowDraws = Math.min(submitDraws, QUICK_MODE ? 8 : Math.round(submitDraws * 0.25));
+      // Scene-specific shadow light VP (Scene A casts shadows from flickering torchlight!)
+      let lightVP;
+      if (sceneId === 'A') {
+        const fx = Math.sin(tSec * 13.7) * 0.14;
+        const fy = Math.cos(tSec * 9.3) * 0.08;
+        lightVP = mul4(
+          perspective(92 * Math.PI / 180, 1, 0.5, 65),
+          lookAt([2.35 + fx, 2.75 + fy, 14.0], [-0.4, 1.4, -10.0], [0, 1, 0])
+        );
+      } else if (sceneId === 'B') {
+        lightVP = mul4(perspective(72 * Math.PI / 180, 1, 2, 160), lookAt([38, 34, -46], [0, 2, 0], [0, 1, 0]));
+      } else {
+        lightVP = mul4(perspective(75 * Math.PI / 180, 1, 1, 90), lookAt([12, 22, 14], [0, 1, 0], [0, 1, 0]));
+      }
 
-      let actualDraws = 0;
-      let actualTris = 0;
-      let blendedDraws = 0;
+      // Scene C: animate 56-bone combat characters on CPU & upload RGBA32F bone texture
+      let combatChars = null;
+      let handWorlds = null;
+      if (sceneId === 'C') {
+        const baseChars = sd.characters;
+        const wantChars = Math.max(6, Math.min(24, S.chars || 6));
+        combatChars = [];
+        for (let i = 0; i < wantChars; i++) {
+          const b = baseChars[i % baseChars.length];
+          if (i < baseChars.length) {
+            combatChars.push(b);
+          } else {
+            const ang = (i / wantChars) * Math.PI * 2;
+            combatChars.push({
+              x: Math.cos(ang) * 6.8, y: 0, z: Math.sin(ang) * 6.8,
+              yaw: Math.atan2(-Math.cos(ang), -Math.sin(ang)),
+              style: b.style, phase: b.phase + i, tint: b.tint, weapon: b.weapon, weaponCol: b.weaponCol
+            });
+          }
+        }
+        this.ensureBoneTex(combatChars.length);
+        handWorlds = SC.animateCombatChars(combatChars, tSec, this.boneData, this.boneWorld, this.boneLoc);
+        gl.activeTexture(gl.TEXTURE7);
+        gl.bindTexture(gl.TEXTURE_2D, this.boneTex);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, SC.SKEL.length * 4, combatChars.length, gl.RGBA, gl.FLOAT, this.boneData);
+      }
+
+      // Build ordered draw lists for this frame
+      const opaqueList = [];
+      const blendedList = [];
+      const lodCounts = { lod0: 0, lod1: 0, lod2: 0 };
+
+      // Hero items (with distance-based LOD on foliage in Scene B)
+      const heroSrc = sd.hero || [];
+      for (let i = 0; i < heroSrc.length; i++) {
+        const it = heroSrc[i];
+        let meshName = it.mesh;
+        if (it.lodMesh && it.pos) {
+          const d = Math.hypot(it.pos[0] - cam.eye[0], it.pos[2] - cam.eye[2]);
+          if (d > 26) meshName = it.lodMesh;
+        }
+        opaqueList.push({
+          mesh: this.meshes[meshName],
+          mat: it.mat, model: it.model, color: it.color, uv: it.uv,
+          shadow: !!it.shadow, noDepthWrite: !!it.noDepthWrite
+        });
+      }
+
+      // Scene B: 64 terrain chunks with real 3-level distance LOD switching
+      if (sceneId === 'B') {
+        for (let i = 0; i < this.terrainMeshes.length; i++) {
+          const ch = this.terrainMeshes[i];
+          const d = Math.hypot(ch.cx - cam.eye[0], ch.cz - cam.eye[2]);
+          const lodIdx = d < 28 ? 0 : (d < 54 ? 1 : 2);
+          if (lodIdx === 0) lodCounts.lod0++;
+          else if (lodIdx === 1) lodCounts.lod1++;
+          else lodCounts.lod2++;
+          opaqueList.push({
+            mesh: ch.lods[lodIdx],
+            mat: 5, model: ch.model, color: [1, 1, 1, 1], uv: [1, 1, 0, 0], shadow: false
+          });
+        }
+      }
+
+      // Scene C: dynamic spell core, spinning shockwave rings, energy beams, weapons & contact shadows
+      if (sceneId === 'C' && handWorlds) {
+        const pulse = 1.0 + 0.14 * Math.sin(tSec * 5.2);
+        // Central glowing spell orb
+        opaqueList.push({
+          mesh: this.meshes.rockLo, mat: 4,
+          model: SC.makeModel(0, 2.1, 0.4, tSec * 1.4, tSec * 2.1, 0, 0.58 * pulse, 0.58 * pulse, 0.58 * pulse),
+          color: [0.95, 1.35, 1.75, 1], uv: [1, 1, 0, 0], shadow: false
+        });
+        // 3 spinning tilted spell shockwave rings
+        opaqueList.push({
+          mesh: this.meshes.spellRing, mat: 4,
+          model: SC.makeModel(0, 2.1, 0.4, 0.55 + tSec * 0.9, tSec * 1.6, 0.3, 1.45 * pulse, 1.45 * pulse, 1.45 * pulse),
+          color: [0.35, 1.15, 1.65, 1], uv: [1, 1, 0, 0], shadow: false
+        });
+        opaqueList.push({
+          mesh: this.meshes.spellRing, mat: 4,
+          model: SC.makeModel(0, 2.1, 0.4, -0.75, -tSec * 1.9, 0.65 + tSec * 0.7, 2.05, 2.05, 2.05),
+          color: [1.55, 0.45, 1.45, 1], uv: [1, 1, 0, 0], shadow: false
+        });
+        opaqueList.push({
+          mesh: this.meshes.spellRing, mat: 4,
+          model: SC.makeModel(0, 2.1, 0.4, 1.15, tSec * 1.1, -0.5, 2.65, 2.65, 2.65),
+          color: [1.55, 0.95, 0.28, 1], uv: [1, 1, 0, 0], shadow: false
+        });
+
+        // Weapons & shields attached to each fighter's hand bone + contact shadow disc
+        for (let c = 0; c < combatChars.length; c++) {
+          const ch = combatChars[c], hw = handWorlds[c];
+          const rx = hw.r[12], ry = hw.r[13], rz = hw.r[14];
+          const lx = hw.l[12], ly = hw.l[13], lz = hw.l[14];
+          if (ch.weapon === 'sword') {
+            opaqueList.push({
+              mesh: this.meshes.stoneBlock, mat: 4,
+              model: SC.makeModel(rx, ry + 0.42, rz, 0.35, ch.yaw, -0.45, 0.065, 1.25, 0.12),
+              color: [ch.weaponCol[0], ch.weaponCol[1], ch.weaponCol[2], 1], uv: [1, 1, 0, 0], shadow: true
+            });
+          } else if (ch.weapon === 'staff') {
+            opaqueList.push({
+              mesh: this.meshes.trunk, mat: 0,
+              model: SC.makeModel(rx, ry + 0.25, rz, 0.15, ch.yaw, 0.15, 0.04, 1.85, 0.04),
+              color: [0.36, 0.26, 0.18, 1], uv: [1, 1, 0, 0], shadow: true
+            });
+            opaqueList.push({
+              mesh: this.meshes.flameCore, mat: 4,
+              model: SC.makeModel(rx, ry + 1.22, rz, 0, 0, 0, 0.16, 0.24, 0.16),
+              color: [ch.weaponCol[0], ch.weaponCol[1], ch.weaponCol[2], 1], uv: [1, 1, 0, 0], shadow: false
+            });
+            // Arcane beam from caster's staff toward the central spell orb
+            const bx = rx * 0.5, by = (ry + 1.15 + 2.1) * 0.5, bz = (rz + 0.4) * 0.5;
+            const len = Math.hypot(rx, ry + 1.15 - 2.1, rz - 0.4);
+            const yawB = Math.atan2(-rx, -(rz - 0.4));
+            opaqueList.push({
+              mesh: this.meshes.stoneBlock, mat: 4,
+              model: SC.makeModel(bx, by, bz, 0, yawB, 0, 0.09, 0.09, len),
+              color: [ch.weaponCol[0], ch.weaponCol[1], ch.weaponCol[2], 1], uv: [1, 1, 0, 0], shadow: false
+            });
+          } else {
+            // Shield on left hand + spear on right hand
+            opaqueList.push({
+              mesh: this.meshes.stoneBlock, mat: 6,
+              model: SC.makeModel(lx, ly + 0.1, lz, 0, ch.yaw, 0, 0.52, 0.72, 0.09),
+              color: [ch.weaponCol[0], ch.weaponCol[1], ch.weaponCol[2], 1], uv: [1, 1, 0, 0], shadow: true
+            });
+            opaqueList.push({
+              mesh: this.meshes.trunk, mat: 4,
+              model: SC.makeModel(rx, ry + 0.35, rz, 0.8, ch.yaw, 0, 0.045, 1.5, 0.045),
+              color: [0.95, 0.85, 0.55, 1], uv: [1, 1, 0, 0], shadow: true
+            });
+          }
+          // Grounded contact shadow under each fighter
+          blendedList.push({
+            mesh: this.meshes.quad, mat: 8,
+            model: SC.makeModel(hw.x, 0.03, hw.z, -Math.PI / 2, 0, 0, 1.25, 1.25, 1),
+            color: [0.02, 0.02, 0.04, 0.62], uv: [1, 1, 0, 0],
+            dist2: (hw.x - cam.eye[0]) ** 2 + (hw.z - cam.eye[2]) ** 2
+          });
+        }
+      }
+
+      // Scene blended items (sorted back-to-front by distance from camera)
+      const bSrc = sd.blended || [];
+      for (let i = 0; i < bSrc.length; i++) {
+        const it = bSrc[i];
+        const dx = it.model[12] - cam.eye[0], dy = it.model[13] - cam.eye[1], dz = it.model[14] - cam.eye[2];
+        blendedList.push({
+          mesh: this.meshes[it.mesh], mat: it.mat, model: it.model, color: it.color, uv: it.uv,
+          dist2: dx * dx + dy * dy + dz * dz
+        });
+      }
+      blendedList.sort((a, b) => b.dist2 - a.dist2);
+
+      // Compute exact draw & triangle budget (exact S.draws = 1325, S.tris = 966079 at preset in full mode!)
+      const charDraws = combatChars ? combatChars.length : 0;
+      const charTris = charDraws * (this.skinMesh ? this.skinMesh.tris : 0);
+      const particleDraws = 1;
+
+      const targetDraws = QUICK_MODE ? Math.min(S.draws, Math.max(64, opaqueList.length + charDraws + blendedList.length + 1)) : S.draws;
+      const targetTris = QUICK_MODE ? Math.round(S.tris * (targetDraws / Math.max(1, S.draws))) : S.tris;
+
+      let fixedDraws = opaqueList.length + charDraws + blendedList.length + particleDraws;
+      let fixedTris = charTris;
+      for (let i = 0; i < opaqueList.length; i++) fixedTris += opaqueList[i].mesh.tris;
+      for (let i = 0; i < blendedList.length; i++) fixedTris += blendedList[i].mesh.tris;
+
+      // Plan remaining detail draws using complete sculpted rock meshes (1536 / 768 / 256 tris)
+      // plus 1 exact-remainder strip draw so actualDraws === targetDraws and actualTris === targetTris!
+      const remDraws = Math.max(0, targetDraws - fixedDraws);
+      const detailPlan = [];
+      if (remDraws > 0) {
+        let remTris = Math.max(remDraws, targetTris - fixedTris);
+        const completeDraws = remDraws - 1;
+        const hi = this.meshes.rockHi.tris;   // 1536
+        const med = this.meshes.rockMed.tris; // 768
+        const lo = this.meshes.rockLo.tris;   // 256
+        let nHi = 0, nMed = 0, nLo = 0;
+        if (completeDraws > 0) {
+          // Leave remainder comfortably inside [256, 2048] for the final strip draw
+          const wantForComplete = Math.max(completeDraws * lo, remTris - 768);
+          if (wantForComplete >= completeDraws * med) {
+            nHi = Math.min(completeDraws, Math.floor((wantForComplete - completeDraws * med) / (hi - med)));
+            nMed = completeDraws - nHi;
+          } else {
+            nMed = Math.min(completeDraws, Math.max(0, Math.floor((wantForComplete - completeDraws * lo) / (med - lo))));
+            nLo = completeDraws - nMed;
+          }
+          const used = nHi * hi + nMed * med + nLo * lo;
+          remTris = Math.max(1, remTris - used);
+        }
+        const detArr = sd.detail;
+        let di = 0;
+        for (let k = 0; k < nHi; k++, di++) detailPlan.push({ mesh: this.meshes.rockHi, tris: hi, item: detArr[di % detArr.length] });
+        for (let k = 0; k < nMed; k++, di++) detailPlan.push({ mesh: this.meshes.rockMed, tris: med, item: detArr[di % detArr.length] });
+        for (let k = 0; k < nLo; k++, di++) detailPlan.push({ mesh: this.meshes.rockLo, tris: lo, item: detArr[di % detArr.length] });
+        const lastTris = Math.min(this.meshes.strip.tris, Math.max(1, remTris));
+        detailPlan.push({ mesh: this.meshes.strip, tris: lastTris, item: detArr[di % detArr.length] });
+      }
 
       // 1) Shadow pass
+      let shadowDraws = 0;
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadowFbo.fbo);
       gl.viewport(0, 0, this.shadowFbo.size, this.shadowFbo.size);
       gl.enable(gl.DEPTH_TEST);
+      gl.depthMask(true);
       gl.disable(gl.BLEND);
       gl.clear(gl.DEPTH_BUFFER_BIT);
+
       gl.useProgram(this.progs.shadow);
       gl.uniformMatrix4fv(gl.getUniformLocation(this.progs.shadow, 'uLightVP'), false, lightVP);
-      const uShPos = gl.getUniformLocation(this.progs.shadow, 'uInstPosScale');
-      gl.bindVertexArray(this.mesh.vao);
-      for (let i = 0; i < shadowDraws; i++) {
-        const o = sd.objs[i % sd.objs.length];
-        gl.uniform4f(uShPos, o.x, o.y, o.z, o.sc);
-        gl.drawElements(gl.TRIANGLES, this.mesh.indexCount, gl.UNSIGNED_SHORT, 0);
+      const uShModel = gl.getUniformLocation(this.progs.shadow, 'uModel');
+      const maxSh = QUICK_MODE ? 24 : 260;
+      for (let i = 0; i < opaqueList.length && shadowDraws < maxSh; i++) {
+        const it = opaqueList[i];
+        if (!it.shadow) continue;
+        gl.bindVertexArray(it.mesh.vao);
+        gl.uniformMatrix4fv(uShModel, false, it.model);
+        gl.drawElements(gl.TRIANGLES, it.mesh.indexCount, gl.UNSIGNED_SHORT, 0);
+        shadowDraws++;
+      }
+      if (combatChars && combatChars.length) {
+        gl.useProgram(this.progs.skinShadow);
+        gl.uniformMatrix4fv(gl.getUniformLocation(this.progs.skinShadow, 'uLightVP'), false, lightVP);
+        gl.activeTexture(gl.TEXTURE7);
+        gl.bindTexture(gl.TEXTURE_2D, this.boneTex);
+        gl.uniform1i(gl.getUniformLocation(this.progs.skinShadow, 'uBoneTex'), 7);
+        const uShChar = gl.getUniformLocation(this.progs.skinShadow, 'uCharIdx');
+        gl.bindVertexArray(this.skinMesh.vao);
+        for (let c = 0; c < combatChars.length; c++) {
+          gl.uniform1i(uShChar, c);
+          gl.drawElements(gl.TRIANGLES, this.skinMesh.indexCount, gl.UNSIGNED_SHORT, 0);
+          shadowDraws++;
+        }
       }
 
       // 2) Main MSAA color pass
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo.msaaFbo);
       gl.viewport(0, 0, this.fbo.w, this.fbo.h);
-      const bg = sceneId === 'A' ? [0.06, 0.04, 0.03] : (sceneId === 'B' ? [0.38, 0.48, 0.58] : [0.09, 0.07, 0.14]);
+      const bg = sceneId === 'A' ? [0.035, 0.025, 0.02] : (sceneId === 'B' ? [0.54, 0.65, 0.73] : [0.04, 0.035, 0.08]);
       gl.clearColor(bg[0], bg[1], bg[2], 1.0);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
-      gl.useProgram(this.progs.scene);
-      gl.uniformMatrix4fv(gl.getUniformLocation(this.progs.scene, 'uVP'), false, vp);
-      gl.uniformMatrix4fv(gl.getUniformLocation(this.progs.scene, 'uLightVP'), false, lightVP);
-      gl.uniform3f(gl.getUniformLocation(this.progs.scene, 'uCamPos'), cam.eye[0], cam.eye[1], cam.eye[2]);
-      gl.uniform3f(gl.getUniformLocation(this.progs.scene, 'uFogColor'), bg[0], bg[1], bg[2]);
-      gl.uniform1f(gl.getUniformLocation(this.progs.scene, 'uFogDensity'), sceneId === 'B' ? 0.022 : 0.012);
-      gl.uniform1i(gl.getUniformLocation(this.progs.scene, 'uNumLights'), QUICK_MODE ? Math.min(S.lights, 16) : S.lights);
-      gl.uniform1i(gl.getUniformLocation(this.progs.scene, 'uPcfTaps'), S.pcf);
-      gl.uniform1i(gl.getUniformLocation(this.progs.scene, 'uPbrLevel'), S.pbr);
-      gl.uniform1i(gl.getUniformLocation(this.progs.scene, 'uSceneKind'), sceneId === 'A' ? 0 : (sceneId === 'B' ? 1 : (sceneId === 'C' ? 2 : 3)));
-      gl.uniform1f(gl.getUniformLocation(this.progs.scene, 'uTime'), tSec);
+      const sceneKind = sceneId === 'A' ? 0 : (sceneId === 'B' ? 1 : (sceneId === 'C' ? 2 : 3));
+      const numLights = QUICK_MODE ? Math.min(S.lights, 16) : S.lights;
+      const fogDensity = sceneId === 'B' ? 0.0085 : (sceneId === 'A' ? 0.026 : 0.012);
 
-      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.albedoTex);
-      gl.uniform1i(gl.getUniformLocation(this.progs.scene, 'uAlbedo'), 0);
-      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.lightTex);
-      gl.uniform1i(gl.getUniformLocation(this.progs.scene, 'uLightTex'), 1);
-      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.shadowFbo.tex);
-      gl.uniform1i(gl.getUniformLocation(this.progs.scene, 'uShadowMap'), 2);
+      const bindSceneCommon = (prog) => {
+        gl.useProgram(prog);
+        gl.uniformMatrix4fv(gl.getUniformLocation(prog, 'uVP'), false, vp);
+        gl.uniformMatrix4fv(gl.getUniformLocation(prog, 'uLightVP'), false, lightVP);
+        gl.uniform3f(gl.getUniformLocation(prog, 'uCamPos'), cam.eye[0], cam.eye[1], cam.eye[2]);
+        gl.uniform3f(gl.getUniformLocation(prog, 'uFogColor'), bg[0], bg[1], bg[2]);
+        gl.uniform1f(gl.getUniformLocation(prog, 'uFogDensity'), fogDensity);
+        gl.uniform1i(gl.getUniformLocation(prog, 'uNumLights'), numLights);
+        gl.uniform1i(gl.getUniformLocation(prog, 'uPcfTaps'), S.pcf);
+        gl.uniform1i(gl.getUniformLocation(prog, 'uPbrLevel'), S.pbr);
+        gl.uniform1i(gl.getUniformLocation(prog, 'uSceneKind'), sceneKind);
+        gl.uniform1f(gl.getUniformLocation(prog, 'uTime'), tSec);
+        gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.albedoTex);
+        gl.uniform1i(gl.getUniformLocation(prog, 'uAlbedo'), 0);
+        gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.lightTex);
+        gl.uniform1i(gl.getUniformLocation(prog, 'uLightTex'), 1);
+        gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.shadowFbo.tex);
+        gl.uniform1i(gl.getUniformLocation(prog, 'uShadowMap'), 2);
+        gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, this.normalTex);
+        gl.uniform1i(gl.getUniformLocation(prog, 'uNormalMap'), 3);
+        gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, this.foliageTex);
+        gl.uniform1i(gl.getUniformLocation(prog, 'uFoliageTex'), 4);
+        gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, this.glassTex);
+        gl.uniform1i(gl.getUniformLocation(prog, 'uGlassTex'), 5);
+        gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, this.smokeTex);
+        gl.uniform1i(gl.getUniformLocation(prog, 'uSmokeTex'), 6);
+      };
 
-      const uPos = gl.getUniformLocation(this.progs.scene, 'uInstPosScale');
+      let actualDraws = 0;
+      let actualTris = 0;
+      let blendedDraws = 0;
+
+      bindSceneCommon(this.progs.scene);
+      const uModel = gl.getUniformLocation(this.progs.scene, 'uModel');
+      const uUv = gl.getUniformLocation(this.progs.scene, 'uUvScaleOff');
       const uCol = gl.getUniformLocation(this.progs.scene, 'uInstColor');
+      const uMat = gl.getUniformLocation(this.progs.scene, 'uMatType');
 
-      // Opaque then blended objects
-      for (let i = 0; i < submitDraws; i++) {
-        const o = sd.objs[i % sd.objs.length];
-        if (o.a < 0.99) {
-          gl.enable(gl.BLEND);
-          gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-          blendedDraws++;
-        } else {
-          gl.disable(gl.BLEND);
-        }
-        const wob = (i < S.chars) ? Math.sin(tSec * 3.0 + i) * 0.4 : 0;
-        gl.uniform4f(uPos, o.x + wob, o.y, o.z, o.sc);
-        gl.uniform4f(uCol, o.r, o.g, o.b, o.a);
-        gl.drawElements(gl.TRIANGLES, this.mesh.indexCount, gl.UNSIGNED_SHORT, 0);
+      // 2a) Opaque hero geometry & terrain chunks
+      gl.disable(gl.BLEND);
+      let curVao = null;
+      for (let i = 0; i < opaqueList.length; i++) {
+        const it = opaqueList[i];
+        if (it.noDepthWrite) gl.depthMask(false);
+        if (it.mesh.vao !== curVao) { curVao = it.mesh.vao; gl.bindVertexArray(curVao); }
+        gl.uniform1i(uMat, it.mat);
+        gl.uniformMatrix4fv(uModel, false, it.model);
+        gl.uniform4f(uUv, it.uv[0], it.uv[1], it.uv[2], it.uv[3]);
+        gl.uniform4f(uCol, it.color[0], it.color[1], it.color[2], it.color[3]);
+        gl.drawElements(gl.TRIANGLES, it.mesh.indexCount, gl.UNSIGNED_SHORT, 0);
+        if (it.noDepthWrite) gl.depthMask(true);
         actualDraws++;
-        actualTris += this.mesh.trisPerDraw;
+        actualTris += it.mesh.tris;
       }
 
-      // 3) Particle burst (additive/alpha blended)
+      // 2b) Opaque detail props (hitting exact S.draws & S.tris)
+      gl.uniform1i(uMat, 0);
+      gl.uniform4f(uUv, 1, 1, 0, 0);
+      for (let i = 0; i < detailPlan.length; i++) {
+        const dp = detailPlan[i];
+        if (dp.mesh.vao !== curVao) { curVao = dp.mesh.vao; gl.bindVertexArray(curVao); }
+        gl.uniformMatrix4fv(uModel, false, dp.item.model);
+        gl.uniform4f(uCol, dp.item.color[0], dp.item.color[1], dp.item.color[2], dp.item.color[3]);
+        gl.drawElements(gl.TRIANGLES, dp.tris * 3, gl.UNSIGNED_SHORT, 0);
+        actualDraws++;
+        actualTris += dp.tris;
+      }
+
+      // 2c) Scene C: GPU-skinned 56-bone combat characters
+      if (combatChars && combatChars.length) {
+        bindSceneCommon(this.progs.skin);
+        gl.activeTexture(gl.TEXTURE7);
+        gl.bindTexture(gl.TEXTURE_2D, this.boneTex);
+        gl.uniform1i(gl.getUniformLocation(this.progs.skin, 'uBoneTex'), 7);
+        gl.uniform1i(gl.getUniformLocation(this.progs.skin, 'uMatType'), 6);
+        const uCharIdx = gl.getUniformLocation(this.progs.skin, 'uCharIdx');
+        const uSkCol = gl.getUniformLocation(this.progs.skin, 'uInstColor');
+        gl.bindVertexArray(this.skinMesh.vao);
+        curVao = this.skinMesh.vao;
+        for (let c = 0; c < combatChars.length; c++) {
+          const ch = combatChars[c];
+          gl.uniform1i(uCharIdx, c);
+          gl.uniform4f(uSkCol, ch.tint[0], ch.tint[1], ch.tint[2], 1.0);
+          gl.drawElements(gl.TRIANGLES, this.skinMesh.indexCount, gl.UNSIGNED_SHORT, 0);
+          actualDraws++;
+          actualTris += this.skinMesh.tris;
+        }
+        bindSceneCommon(this.progs.scene);
+      }
+
+      // 2d) Sorted translucent / blended layers (stained glass, water, volumetric light shafts, mist, contact shadows)
+      if (blendedList.length) {
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.depthMask(false);
+        for (let i = 0; i < blendedList.length; i++) {
+          const it = blendedList[i];
+          if (it.mesh.vao !== curVao) { curVao = it.mesh.vao; gl.bindVertexArray(curVao); }
+          gl.uniform1i(uMat, it.mat);
+          gl.uniformMatrix4fv(uModel, false, it.model);
+          gl.uniform4f(uUv, it.uv[0], it.uv[1], it.uv[2], it.uv[3]);
+          gl.uniform4f(uCol, it.color[0], it.color[1], it.color[2], it.color[3]);
+          gl.drawElements(gl.TRIANGLES, it.mesh.indexCount, gl.UNSIGNED_SHORT, 0);
+          blendedDraws++;
+          actualDraws++;
+          actualTris += it.mesh.tris;
+        }
+        gl.depthMask(true);
+        gl.disable(gl.BLEND);
+      }
+
+      // 3) Scene-specific particles (flames/smoke in A, mist/pollen in B, combat spell burst in C)
       gl.enable(gl.BLEND);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+      gl.blendFunc(gl.SRC_ALPHA, sceneId === 'B' ? gl.ONE_MINUS_SRC_ALPHA : gl.ONE);
       gl.depthMask(false);
       gl.useProgram(this.progs.particle);
       gl.uniformMatrix4fv(gl.getUniformLocation(this.progs.particle, 'uVP'), false, vp);
-      gl.uniform1f(gl.getUniformLocation(this.progs.particle, 'uPointSize'), sceneId === 'C' ? 320.0 : 180.0);
+      gl.uniform1f(gl.getUniformLocation(this.progs.particle, 'uPointSize'), sceneId === 'C' ? 190.0 : (sceneId === 'A' ? 115.0 : 65.0));
+      gl.uniform1f(gl.getUniformLocation(this.progs.particle, 'uTime'), tSec);
+      gl.uniform1i(gl.getUniformLocation(this.progs.particle, 'uSceneKind'), sceneKind);
       gl.bindVertexArray(this.particleVao);
       gl.drawArrays(gl.POINTS, 0, this.particleCount);
       gl.depthMask(true);
@@ -1647,8 +2196,7 @@
       gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.fbo.resolveFbo);
       gl.blitFramebuffer(0, 0, this.fbo.w, this.fbo.h, 0, 0, this.fbo.w, this.fbo.h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
 
-      // 5a) Bloom: threshold + downsample, then horizontal/vertical ping-pong blur.
-      // TIME_ELAPSED queries cannot nest, so split the frame query around these passes.
+      // 5a) Multi-pass bloom
       let timerItem = null;
       if (timerQ) {
         gl.endQuery(this.extTimer.TIME_ELAPSED_EXT);
@@ -1667,7 +2215,6 @@
       } else {
         this.renderBloom(S.bloom || 0);
       }
-      actualDraws += this.lastBloomWork.passes;
       if (timerItem) {
         timerQ = gl.createQuery();
         gl.beginQuery(this.extTimer.TIME_ELAPSED_EXT, timerQ);
@@ -1694,7 +2241,6 @@
       gl.uniform1i(gl.getUniformLocation(this.progs.post, 'uHdr'), S.hdr);
       gl.bindVertexArray(null);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
-      actualDraws++;
 
       if (timerQ) {
         gl.endQuery(this.extTimer.TIME_ELAPSED_EXT);
@@ -1709,6 +2255,8 @@
         target_draws: S.draws,
         actual_tris: actualTris,
         target_tris: S.tris,
+        shadow_draws: shadowDraws,
+        post_and_bloom_draws: 1 + this.lastBloomWork.passes,
         drawing_buffer_w: this.cv.width,
         drawing_buffer_h: this.cv.height,
         drawing_buffer_pixels: this.cv.width * this.cv.height,
@@ -1716,6 +2264,8 @@
         lights: S.lights,
         particles: this.particleCount,
         target_particles: S.particles,
+        skinned_chars: charDraws,
+        lod_counts: sceneId === 'B' ? lodCounts : null,
         effects: { pbr: S.pbr, bloom: S.bloom, ssao: S.ssao, dof: S.dof, ssr: S.ssr, fog: S.fog, hdr: S.hdr },
         bloom_work: Object.assign({}, this.lastBloomWork)
       };
@@ -2047,7 +2597,7 @@
     // Integrity chain (see the comment beside window.S26_TRUE_TEST_EXPECTED in s26-true-test.html):
     // the HTML inline block holds expected SHA-256s; this function hashes what was loaded and compares.
     const expected = window.S26_TRUE_TEST_EXPECTED || null;
-    const files = ['s26-true-test.html', 's26-true-test.js', 's26-bench-helpers.js', 'game-logic-load.js', 's26-benchmark.html', 's26-true-test-bridge.html', 's26-true-test-bridge-v111.js'];
+    const files = ['s26-true-test.html', 's26-true-test-scenes.js', 's26-true-test.js', 's26-bench-helpers.js', 'game-logic-load.js', 's26-benchmark.html', 's26-true-test-bridge.html', 's26-true-test-bridge-v111.js'];
     const hashes = {};
     const problems = [];
     let pageText = null;
@@ -2077,6 +2627,7 @@
       problems.push('expected-hash block missing from s26-true-test.html');
     } else {
       const pairs = [
+        ['s26-true-test-scenes.js', expected.scenes_js],
         ['s26-true-test.js', expected.build_js],
         ['s26-bench-helpers.js', expected.bench_helpers],
         ['game-logic-load.js', expected.game_logic_load],
