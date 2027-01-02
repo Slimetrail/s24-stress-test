@@ -22,6 +22,8 @@
   //                        except holds forced to fail by holdfail=N
   const FORCE_FAIL_AXIS = QUICK_MODE ? (qs.get('forcefail') || null) : null;
   const PASS_LOOPS = QUICK_MODE && qs.get('passloops') === '1';
+  // Quick-mode-only test hook: sittingms=N shortens the sitting auto-pause limit to N ms.
+  const SITTING_TEST_MS = QUICK_MODE && qs.has('sittingms') ? Number(qs.get('sittingms')) : null;
   const QUICK_STEP_CAP = FORCE_FAIL_AXIS ? 14 : 3;
   // Quick-only: bridgetimeout=1 forces the bridge loop to time out.
   const FORCE_BRIDGE_TIMEOUT = QUICK_MODE && qs.get('bridgetimeout') === '1';
@@ -45,7 +47,7 @@
   // CENTRALIZED CONFIG BLOCK (all thresholds & constants in one place)
   // ==========================================================================
   const CONFIG = {
-    BUILD_ID: 's26-true-test-v0.9.11',
+    BUILD_ID: 's26-true-test-v0.9.12',
     SPEC_SHA256: '335824341b0c7c3cf39c16303ce887e5e08626175891c010d4a96f2308a75eee',
     CREDITS: 'Designed and created by SlimeTrail Productions',
     BRIDGE_PRESET_HASH: 'a9aefc18fc714399',
@@ -127,7 +129,7 @@
       refCheckMs:         QUICK_MODE ? 180   : 1000,
       refRetryWaitMs:     QUICK_MODE ? 120   : 2000,
       searchActiveCapMs:  QUICK_MODE ? 60000 : 75 * 60 * 1000,
-      sittingAutoPauseMs: QUICK_MODE ? 180000 : 25 * 60 * 1000, // quick: wall clock includes the slow SwiftShader bridge
+      sittingAutoPauseMs: (SITTING_TEST_MS && SITTING_TEST_MS > 0) ? SITTING_TEST_MS : (QUICK_MODE ? 180000 : 25 * 60 * 1000), // quick: wall clock includes the slow SwiftShader bridge
       cooldownMinMs:      QUICK_MODE ? 3000  : 15 * 60 * 1000,  // quick mode: seconds, test hook only
       cooldownMaxMs:      QUICK_MODE ? 6000  : 30 * 60 * 1000,
       probeIntervalMs:    QUICK_MODE ? 2500  : 60000,
@@ -863,6 +865,8 @@
       uniform sampler2D uAlbedo;
       uniform sampler2D uLightTex;
       uniform sampler2DShadow uShadowMap;
+      uniform sampler2DShadow uLiveShadowAtlas;
+      uniform mat4 uLiveLightVP[4];
       uniform sampler2D uNormalMap;
       uniform sampler2D uFoliageTex;
       uniform sampler2D uGlassTex;
@@ -885,6 +889,31 @@
       uniform int uMatType;   // 0=stone/POM, 1=foliage, 2=water, 3=glass, 4=emissive, 5=terrain, 6=character, 7=sky, 8=lightshaft/mist
       uniform float uTime;
       out vec4 fragColor;
+
+      // Per-live-light shadow from the 2x2 atlas. Each tile is the preset shadow
+      // resolution; the atlas is twice that on each side. PCF matches sampleShadow,
+      // with taps clamped inside the tile so neighbouring lights do not bleed.
+      float sampleLiveShadow(int li, vec3 world) {
+        vec4 sp = uLiveLightVP[li] * vec4(world, 1.0);
+        vec3 p = sp.xyz / max(sp.w, 0.0001) * 0.5 + 0.5;
+        if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0 || p.z < 0.0 || p.z > 1.0) return 1.0;
+        vec2 tile = vec2(float(li - (li / 2) * 2), float(li / 2));
+        float tileTexel = 1.0 / 2048.0;
+        float sum = 0.0;
+        int grid = uPcfTaps >= 25 ? 5 : 4;
+        float halfG = float(grid - 1) * 0.5;
+        for (int y = 0; y < 5; y++) {
+          if (y >= grid) break;
+          for (int x = 0; x < 5; x++) {
+            if (x >= grid) break;
+            vec2 q = p.xy + (vec2(float(x), float(y)) - vec2(halfG)) * tileTexel;
+            q = clamp(q, vec2(tileTexel), vec2(1.0 - tileTexel));
+            vec2 auv = (tile + q) * 0.5;
+            sum += texture(uLiveShadowAtlas, vec3(auv, p.z - 0.0025));
+          }
+        }
+        return sum / float(grid * grid);
+      }
 
       float sampleShadow(vec4 sp) {
         vec3 p = sp.xyz / max(sp.w, 0.0001) * 0.5 + 0.5;
@@ -1130,12 +1159,13 @@
           vec4 lc = texelFetch(uLightTex, ivec2(i, 1), 0);
           vec3 d = lp.xyz - vWorld;
           float dist2 = dot(d, d) + 0.35;
-          float flick = (uSceneKind == 0) ? (0.80 + 0.20 * sin(uTime * 11.3 + float(i) * 2.7) * cos(uTime * 6.9 + float(i))) : 1.0;
+          // Flicker on the 4 live key lights in every scene (DESIGN B2 L269).
+          float flick = 0.80 + 0.20 * sin(uTime * 11.3 + float(i) * 2.7) * cos(uTime * 6.9 + float(i));
           float att = (lc.w * flick * heroK) / (1.0 + dist2 * falloff);
           if (att > 0.002) {
             vec3 L = d * inversesqrt(dist2);
             float ndli = max(dot(N, L), 0.0);
-            float shTerm = (uSceneKind == 0) ? (0.22 + 0.78 * sh) : 1.0;
+            float shTerm = 0.22 + 0.78 * sampleLiveShadow(i, vWorld);
             col += base * lc.rgb * (ndli * att * shTerm);
             if (uPbrLevel >= 2) {
               vec3 Hi = normalize(L + V);
@@ -1495,7 +1525,7 @@
 
   const GL_CACHE_FIELDS = [
     'progs', 'meshes', 'terrainMeshes', 'skinMesh', 'boneTex',
-    'fbo', 'bloomFbo', 'shadowFbo', 'probeFbo',
+    'fbo', 'bloomFbo', 'shadowFbo', 'shadowAtlas', 'probeFbo',
     'lightTex', 'clusterTex', 'probeIrrTex', 'probeDirTex', 'albedoTex', 'normalTex', 'foliageTex', 'glassTex', 'smokeTex',
     'particleVao', 'particleBuf', 'pendingTimerQueries', 'probeTimerPrev'
   ];
@@ -1521,6 +1551,7 @@
       this.fbo = null;
       this.bloomFbo = null;
       this.shadowFbo = null;
+      this.shadowAtlas = null;
       this.probeFbo = null;
       this.lightTex = null;
       this.clusterTex = null;
@@ -2444,6 +2475,7 @@
       const samples = useMSAA ? Math.min(S.msaa, this.maxSamples) : 0;
       if (this.fbo && this.fbo.ctxGen !== this.contextGeneration) this.fbo = null;
       if (this.shadowFbo && this.shadowFbo.ctxGen !== this.contextGeneration) this.shadowFbo = null;
+      if (this.shadowAtlas && this.shadowAtlas.ctxGen !== this.contextGeneration) this.shadowAtlas = null;
       if (!this.fbo || this.fbo.w !== bufW || this.fbo.h !== bufH || this.fbo.samples !== samples) {
         if (this.fbo) {
           gl.deleteFramebuffer(this.fbo.msaaFbo);
@@ -2500,6 +2532,30 @@
         this.checkFBO(fbo, 'shadow');
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         this.shadowFbo = { fbo, tex, size: shSize, ctxGen: this.contextGeneration };
+      }
+      // Live-light shadow atlas: 2x2 tiles, each tile = preset shadow resolution (2048 at the floor),
+      // so the atlas is 2 * shSize. One perspective shadow view per live key light, derived from that light.
+      const atlasSize = shSize * 2;
+      if (!this.shadowAtlas || this.shadowAtlas.size !== atlasSize) {
+        if (this.shadowAtlas) {
+          gl.deleteFramebuffer(this.shadowAtlas.fbo);
+          gl.deleteTexture(this.shadowAtlas.tex);
+        }
+        const afbo = gl.createFramebuffer();
+        const atex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, atex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, atlasSize, atlasSize, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, afbo);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, atex, 0);
+        this.checkFBO(afbo, 'shadow');
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        this.shadowAtlas = { fbo: afbo, tex: atex, size: atlasSize, tile: shSize, ctxGen: this.contextGeneration };
       }
       if (this.onBufferChange && (canvasResized || !previousBufferInfo ||
           canonicalJson(previousBufferInfo) !== canonicalJson(this.bufferInfo))) {
@@ -2782,6 +2838,33 @@
       const view = lookAt(cam.eye, cam.ctr, [0, 1, 0]);
       const vp = mul4(proj, view);
 
+      // Directional / sun shadow VP stays as the scene key-light map used by the sun term.
+      // The 4 live key lights use a separate atlas whose views are derived from those lights.
+      const liveShadowVPs = [];
+      {
+        const lightsArr = sd.lights;
+        const focus = sceneId === 'A' ? [0.0, 1.6, -4.0] : (sceneId === 'B' ? [0.0, 2.0, 0.0] : [0.0, 1.4, 0.0]);
+        const sceneRadius = sceneId === 'A' ? 34.0 : (sceneId === 'B' ? 58.0 : 26.0);
+        const nLive = Math.min(4, (S.lights || 161));
+        for (let li = 0; li < 4; li++) {
+          const p = li * 4;
+          let lx = lightsArr[p], ly = lightsArr[p + 1], lz = lightsArr[p + 2];
+          let dx = focus[0] - lx, dy = focus[1] - ly, dz = focus[2] - lz;
+          let dist = Math.hypot(dx, dy, dz);
+          if (!(dist > 0.4) || li >= nLive) {
+            dx = 0.2; dy = -1.0; dz = 0.15; dist = Math.hypot(dx, dy, dz);
+          }
+          const fov = Math.min(2.6, Math.max(0.7, 2.0 * Math.atan(sceneRadius / Math.max(dist, 1.0))));
+          const near = Math.max(0.25, dist * 0.04);
+          const far = dist + sceneRadius * 1.6;
+          const up = Math.abs(dy / dist) > 0.92 ? [0, 0, 1] : [0, 1, 0];
+          liveShadowVPs.push(mul4(
+            perspective(fov, 1, near, far),
+            lookAt([lx, ly, lz], [lx + dx, ly + dy, lz + dz], up)
+          ));
+        }
+      }
+
       // Scene-specific shadow light VP (Scene A casts shadows from flickering torchlight!)
       let lightVP;
       if (sceneId === 'A') {
@@ -3035,6 +3118,54 @@
         }
       }
 
+      // 1b) Live key-light shadow atlas: one tile per live light, view from that light.
+      if (this.shadowAtlas) {
+        const tile = this.shadowAtlas.tile;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadowAtlas.fbo);
+        gl.viewport(0, 0, this.shadowAtlas.size, this.shadowAtlas.size);
+        gl.enable(gl.DEPTH_TEST);
+        gl.depthMask(true);
+        gl.disable(gl.BLEND);
+        gl.clear(gl.DEPTH_BUFFER_BIT);
+        for (let li = 0; li < 4; li++) {
+          const ox = (li % 2) * tile;
+          const oy = Math.floor(li / 2) * tile;
+          gl.viewport(ox, oy, tile, tile);
+          gl.enable(gl.SCISSOR_TEST);
+          gl.scissor(ox, oy, tile, tile);
+          gl.clear(gl.DEPTH_BUFFER_BIT);
+          const lvp = liveShadowVPs[li];
+          gl.useProgram(this.progs.shadow);
+          gl.uniformMatrix4fv(gl.getUniformLocation(this.progs.shadow, 'uLightVP'), false, lvp);
+          const uShModelL = gl.getUniformLocation(this.progs.shadow, 'uModel');
+          let tileDraws = 0;
+          for (let i = 0; i < opaqueList.length && tileDraws < maxSh; i++) {
+            const it = opaqueList[i];
+            if (!it.shadow) continue;
+            gl.bindVertexArray(it.mesh.vao);
+            gl.uniformMatrix4fv(uShModelL, false, it.model);
+            gl.drawElements(gl.TRIANGLES, it.mesh.indexCount, gl.UNSIGNED_SHORT, 0);
+            tileDraws++;
+          }
+          if (combatChars && combatChars.length) {
+            gl.useProgram(this.progs.skinShadow);
+            gl.uniformMatrix4fv(gl.getUniformLocation(this.progs.skinShadow, 'uLightVP'), false, lvp);
+            gl.activeTexture(gl.TEXTURE7);
+            gl.bindTexture(gl.TEXTURE_2D, this.boneTex);
+            gl.uniform1i(gl.getUniformLocation(this.progs.skinShadow, 'uBoneTex'), 7);
+            const uShCharL = gl.getUniformLocation(this.progs.skinShadow, 'uCharIdx');
+            gl.bindVertexArray(this.skinMesh.vao);
+            for (let c = 0; c < combatChars.length; c++) {
+              gl.uniform1i(uShCharL, c);
+              gl.drawElements(gl.TRIANGLES, this.skinMesh.indexCount, gl.UNSIGNED_SHORT, 0);
+              tileDraws++;
+            }
+          }
+          shadowDraws += tileDraws;
+        }
+        gl.disable(gl.SCISSOR_TEST);
+      }
+
       // 2) Main MSAA color pass
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo.msaaFbo);
       gl.viewport(0, 0, this.fbo.w, this.fbo.h);
@@ -3071,6 +3202,14 @@
         gl.uniform1i(gl.getUniformLocation(prog, 'uLightTex'), 1);
         gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.shadowFbo.tex);
         gl.uniform1i(gl.getUniformLocation(prog, 'uShadowMap'), 2);
+        if (this.shadowAtlas) {
+          gl.activeTexture(gl.TEXTURE11);
+          gl.bindTexture(gl.TEXTURE_2D, this.shadowAtlas.tex);
+          gl.uniform1i(gl.getUniformLocation(prog, 'uLiveShadowAtlas'), 11);
+          const flat = new Float32Array(64);
+          for (let li = 0; li < 4; li++) flat.set(liveShadowVPs[li], li * 16);
+          gl.uniformMatrix4fv(gl.getUniformLocation(prog, 'uLiveLightVP'), false, flat);
+        }
         gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, this.normalTex);
         gl.uniform1i(gl.getUniformLocation(prog, 'uNormalMap'), 3);
         gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, this.foliageTex);
@@ -4305,9 +4444,14 @@
       const state = { phase: 'start', saved: false, makeRecord: null };
       this.activeLoopState = state;
       const makeRecord = (reason, extra) => {
-        const events = this.externalEventQueue.slice();
+        // reason_flags is built from the same external-event list written to external_events.
+        // Context-loss discards override external_events with the window-matched list (DESIGN L66),
+        // so flags must follow that list, not the unfiltered queue.
+        const events = (extra && Array.isArray(extra.external_events))
+          ? extra.external_events
+          : this.externalEventQueue.slice();
         const flags = [reason];
-        for (const e of events) if (!flags.includes(e.kind)) flags.push(e.kind);
+        for (const e of events) if (e && e.kind && !flags.includes(e.kind)) flags.push(e.kind);
         return Object.assign({}, meta, {
           reason: reason,
           reason_flags: flags,
@@ -5391,28 +5535,49 @@
           if ((performance.now() - this.sittingStartMs) >= CONFIG.TIMING.sittingAutoPauseMs) {
             return this.pauseAndShow('25-minute sitting limit reached; cool down and tap Resume.');
           }
+          // Cursors advance only after the rung finishes and is recorded, so a reload
+          // mid-rung leaves rrCursor/stepIdx on the interrupted rung and Resume replays it.
           let picked = null;
+          let pickedIdx = -1;
           for (let k = 0; k < dAxes.length; k++) {
             const idx = (ds.rrCursor + k) % dAxes.length;
             if (dAxes[idx].stepIdx + 1 < dAxes[idx].maxSteps) {
               picked = dAxes[idx];
-              ds.rrCursor = (idx + 1) % dAxes.length;
+              pickedIdx = idx;
               break;
             }
           }
           if (!picked) { ds.phase = 'done'; break; }
-          picked.stepIdx++;
+          const nextStep = picked.stepIdx + 1;
           const stepsMap = Object.fromEntries(dAxes.map((x) => [x.id, x.stepIdx]));
+          stepsMap[picked.id] = nextStep;
           const candS = buildDownS(stepsMap);
           const cfg = CONFIG.DOWN_LADDER.find((x) => x.id === picked.id);
-          const label = 'Step-Down ' + (this.simRungCounter + 1) + ' · ' + cfg.label + ' (notch ' + (picked.stepIdx + 1) + '/' + picked.maxSteps + ')';
+          const label = 'Step-Down ' + (this.simRungCounter + 1) + ' · ' + cfg.label + ' (notch ' + (nextStep + 1) + '/' + picked.maxSteps + ')';
+          C.down_interrupted = {
+            phase: 'down', axis: picked.id, stepIdx: nextStep, notch: nextStep + 1,
+            label: label, settings: clone(candS), rrCursor: ds.rrCursor
+          };
           const t0 = performance.now();
           const res = await this.evaluateRung(candS, label, { T60: true, T120: false });
           C.active_search_ms += (performance.now() - t0);
           this.simRungCounter++;
           if (res.aborted || res.pause) return this.pauseAndShow(res.pauseReason || 'Paused');
+          picked.stepIdx = nextStep;
+          ds.rrCursor = (pickedIdx + 1) % dAxes.length;
+          C.down_interrupted = null;
           C.rung_progress = null;
           C.search_steps = this.simRungCounter;
+          const downVerdict = res.inconclusive ? 'inconclusive' : (res.pass60 ? 'pass' : 'fail');
+          if (!C.down_history) C.down_history = [];
+          C.down_history.push({ phase: 'down', axis: picked.id, stepIdx: nextStep, label: label, verdict: downVerdict, counts_as_pass: downVerdict === 'pass' });
+          if (res.inconclusive) {
+            await this.logRecord('down_rung_inconclusive', {
+              phase: 'down', axis: picked.id, stepIdx: nextStep, label: label,
+              counts_as_pass: false, reason: res.reason || 'inconclusive',
+              inconclusive_targets: res.inconclusive_targets || []
+            });
+          }
           if (!res.inconclusive && res.pass60) {
             ds.passingS = clone(candS);
             ds.passingSteps = clone(stepsMap);
@@ -5434,6 +5599,10 @@
           if (C.active_search_ms >= CONFIG.TIMING.searchActiveCapMs) {
             this.addFlag('cut_short'); this.addFlag('lower_bound'); break;
           }
+          // Same 25-minute sitting limit and cool-down pause as the down loop and the climb.
+          if ((performance.now() - this.sittingStartMs) >= CONFIG.TIMING.sittingAutoPauseMs) {
+            return this.pauseAndShow('25-minute sitting limit reached; cool down and tap Resume.');
+          }
           if (ds.refineIdx >= dAxes.length) { ds.phase = 'done'; break; }
           const ax = dAxes[ds.refineIdx];
           const curIdx = ds.passingSteps[ax.id];
@@ -5444,13 +5613,28 @@
           const candS = buildDownS(tryMap);
           const cfg = CONFIG.DOWN_LADDER.find((x) => x.id === ax.id);
           const label = 'Step-Down Refine ' + (this.simRungCounter + 1) + ' · ' + cfg.label + (tryIdx < 0 ? ' (back to preset)' : ' (notch ' + (tryIdx + 1) + ')');
+          C.down_interrupted = {
+            phase: 'refine_up', axis: ax.id, stepIdx: tryIdx, notch: tryIdx < 0 ? 0 : tryIdx + 1,
+            label: label, settings: clone(candS), refineIdx: ds.refineIdx
+          };
           const t0 = performance.now();
           const res = await this.evaluateRung(candS, label, { T60: true, T120: false });
           C.active_search_ms += (performance.now() - t0);
           this.simRungCounter++;
           if (res.aborted || res.pause) return this.pauseAndShow(res.pauseReason || 'Paused');
+          C.down_interrupted = null;
           C.rung_progress = null;
           C.search_steps = this.simRungCounter;
+          const refVerdict = res.inconclusive ? 'inconclusive' : (res.pass60 ? 'pass' : 'fail');
+          if (!C.down_history) C.down_history = [];
+          C.down_history.push({ phase: 'refine_up', axis: ax.id, stepIdx: tryIdx, label: label, verdict: refVerdict, counts_as_pass: refVerdict === 'pass' });
+          if (res.inconclusive) {
+            await this.logRecord('down_rung_inconclusive', {
+              phase: 'refine_up', axis: ax.id, stepIdx: tryIdx, label: label,
+              counts_as_pass: false, reason: res.reason || 'inconclusive',
+              inconclusive_targets: res.inconclusive_targets || []
+            });
+          }
           if (!res.inconclusive && res.pass60) {
             ds.passingSteps = tryMap;
             ds.passingS = clone(candS);
