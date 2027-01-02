@@ -132,6 +132,7 @@
   <div class="group" id="actionGroup">
     <h3>Runs (One Tap, Hands Off)</h3>
     <button class="big resume" id="resumeBtn" style="display:none">Resume Saved Sitting</button>
+    <button class="big resume" id="restartBtn" style="display:none">Restart</button>
     <button class="big" id="run1Btn">Start Run 1 — Interleaved Search (T60 + T120)</button>
     <button class="big secondary" id="run2Btn" disabled>Start Run 2 — Confirm + 20 min Hold (T60)</button>
     <button class="big secondary" id="run3Btn" disabled>Start Run 3 — Confirm + 20 min Hold (T120)</button>
@@ -202,6 +203,29 @@
 
 <footer>Designed and created by SlimeTrail Productions</footer>
 
+<script>
+/*
+ * Integrity chain (no circular hashes):
+ *  - This inline block holds the expected SHA-256 of s26-true-test.js (build JS), of the scene
+ *    content (shaders, camera keyframes, seeds: canonical JSON inside the JS), of
+ *    s26-true-test.version.json, and of s26-benchmark.html (the unchanged v1.1.1 bridge source).
+ *  - The HTML never lists its own hash, and no listed file contains this block.
+ *  - s26-true-test.version.json holds only the page version string. It does not hold the hash of
+ *    the HTML, of itself, or of any file that holds its hash.
+ *  - s26-true-test.js hashes each loaded item at start and compares it with this block. Any
+ *    mismatch, or a missing version file, refuses to run and shows the reason.
+ */
+window.S26_TRUE_TEST_EXPECTED = {
+  build_js: "1ae7154b7dcc8db5bc2aba88698a809688cef29a8f143dfa25e1de73423037e3",
+  shaders: "ec500033f618ff33400b0cb268f3fbab22467910cfab712630f5cae16e005089",
+  keyframes: "2fd0594560659e3179478ed9b0fa5bbde47e2334459f247eeb2a0f90dc47013f",
+  seeds: "d849ab1c36af7095ee6560c8e8d0917c4bd325284769eca76530f1db2b7ab298",
+  version_file: "83659ff85ef2686769ea311f82a621fa42547250dda49c8318bb59bede8e1ee1",
+  bridge_host: "1d204889572bd714c8cc4ed712af84a8d3914213253b1df793a4fc1f7556b527",
+  bridge_script: "6a0a3a7dc05b915bf4068841e4a892bf704deca01ced15767513288f56fa87ca",
+  bridge_source: "f94de77b23a4899f1031d67005c388291beaa2386175db985ee08671d8c64d5e"
+};
+</script>
 <script src="s26-bench-helpers.js"></script>
 <script src="game-logic-load.js"></script>
 <script src="s26-true-test.js"></script>
