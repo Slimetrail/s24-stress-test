@@ -30,7 +30,7 @@
   // CENTRALIZED CONFIG BLOCK (all thresholds & constants in one place)
   // ==========================================================================
   const CONFIG = {
-    BUILD_ID: 's26-true-test-v0.9.4',
+    BUILD_ID: 's26-true-test-v0.9.5',
     SPEC_SHA256: '088c05218d99f0267e72730bbdac21915bd53328b14ccb9393e41c1dbb220d51',
     CREDITS: 'Designed and created by SlimeTrail Productions',
     BRIDGE_PRESET_HASH: 'a9aefc18fc714399',
@@ -785,9 +785,18 @@
           float glint = pow(max(dot(wN, Hw), 0.0), 140.0) * 1.8;
           vec3 deep = vec3(0.03, 0.16, 0.24);
           vec3 refl = vec3(0.42, 0.58, 0.72);
-          vec3 col = mix(deep, refl, fres) + vec3(1.0, 0.90, 0.70) * glint;
+          float fresW = fres;
+          float glintW = glint;
+          if (uSceneKind == 1) {
+            // v0.9.5: bring lake glare down so water keeps colour and sky reflection
+            deep = vec3(0.008, 0.055, 0.14);
+            refl = vec3(0.045, 0.16, 0.30);
+            fresW = fres * 0.20;
+            glintW = glint * 0.03;
+          }
+          vec3 col = mix(deep, refl, fresW) + vec3(1.0, 0.90, 0.70) * glintW;
           float fogF = 1.0 - exp(-dist * uFogDensity);
-          col = mix(col, uFogColor, clamp(fogF, 0.0, 0.75));
+          col = mix(col, uFogColor, clamp(fogF, 0.0, uSceneKind == 1 ? 0.22 : 0.75));
           fragColor = vec4(col, vColor.a);
           return;
         }
@@ -816,7 +825,51 @@
         float rough;
         float metal;
 
-        if (uMatType == 1) {
+        if (uMatType == 9) {
+          // v0.9.5 Scene B rocks: flat irregular facets, darker crevices, moss/lichen on upward faces
+          vec3 fN = normalize(cross(dFdx(vWorld), dFdy(vWorld)));
+          if (dot(fN, N) < 0.0) fN = -fN;
+          vec3 warp = vec3(
+            sin(vWorld.y * 1.15 + vWorld.z * 0.73),
+            sin(vWorld.z * 0.91 + vWorld.x * 1.27),
+            sin(vWorld.x * 1.03 + vWorld.y * 0.67)
+          ) * 0.72;
+          vec3 gp = vWorld * 1.35 + warp;
+          vec3 baseCell = floor(gp);
+          float d1 = 8.0;
+          float d2 = 8.0;
+          vec3 best = baseCell;
+          for (int iz = -1; iz <= 1; iz++) {
+            for (int iy = -1; iy <= 1; iy++) {
+              for (int ix = -1; ix <= 1; ix++) {
+                vec3 c = baseCell + vec3(float(ix), float(iy), float(iz));
+                vec3 rnd = fract(sin(vec3(
+                  dot(c, vec3(12.9898, 78.233, 37.719)),
+                  dot(c, vec3(39.346, 11.135, 83.155)),
+                  dot(c, vec3(73.156, 52.235, 9.151)))) * 43758.5453);
+                vec3 fp = c + rnd;
+                float dd = length(gp - fp);
+                if (dd < d1) { d2 = d1; d1 = dd; best = c; }
+                else if (dd < d2) { d2 = dd; }
+              }
+            }
+          }
+          float h1 = fract(sin(dot(best, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+          float h2 = fract(sin(dot(best, vec3(39.346, 11.135, 83.155))) * 24634.6345);
+          float h3 = fract(sin(dot(best, vec3(73.156, 52.235, 9.151))) * 15731.743);
+          vec3 facetN = normalize(fN + vec3(h1 - 0.5, (h2 - 0.35) * 0.55, h3 - 0.5) * 0.95);
+          if (dot(facetN, fN) < 0.0) facetN = -facetN;
+          float crevice = mix(0.70, 1.0, smoothstep(0.04, 0.34, d2 - d1));
+          float grain = texture(uAlbedo, vWorld.xz * 0.55 + vWorld.y * 0.31).r;
+          float moss = smoothstep(0.35, 0.92, facetN.y) * smoothstep(0.42, 0.78, grain) * 0.62;
+          vec3 rockCol = vec3(0.28, 0.25, 0.21) * (0.68 + 0.42 * grain) * (0.62 + 0.55 * h1);
+          vec3 lichen = vec3(0.18, 0.28, 0.12) * (0.75 + 0.40 * grain);
+          base = mix(rockCol, lichen, moss) * crevice;
+          fN = facetN;
+          rough = 0.88;
+          metal = 0.02;
+          N = fN;
+        } else if (uMatType == 1) {
           // Alpha-tested foliage (trees & grass)
           vec4 ftex = texture(uFoliageTex, uv);
           if (ftex.a < 0.35) discard;
@@ -840,9 +893,9 @@
         } else if (uMatType == 6) {
           // Skinned humanoid armor/cloth material
           vec4 stex = texture(uAlbedo, uv);
-          base = vColor.rgb * (0.72 + 0.38 * stex.r);
-          rough = 0.32;
-          metal = (uPbrLevel >= 3) ? 0.55 : 0.38;
+          base = vColor.rgb * (0.48 + 0.28 * stex.r);
+          rough = 0.62;
+          metal = 0.08;
         } else {
           // Stone / masonry architecture with tangent-space normal map
           vec4 tex = texture(uAlbedo, uv);
@@ -866,7 +919,7 @@
         if (uMatType == 6) {
           // Subtle rim light on skinned combat characters so silhouettes read crisply
           float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0);
-          col += vec3(0.42, 0.52, 0.75) * rim * 0.45;
+          col += vec3(0.18, 0.20, 0.26) * rim * 0.18;
         }
 
         // Multi-light loop via RGBA32F light data texture (up to 512 lights, torch flicker in Scene A)
@@ -921,8 +974,9 @@
         if (uSceneKind == 1) {
           float shaft = 0.5 + 0.5 * sin(vWorld.x * 0.18 + vWorld.z * 0.12 + uTime * 0.6);
           float lowMist = clamp(1.0 - (vWorld.y - 0.5) * 0.14, 0.0, 1.0);
-          float fTot = clamp(fogF + lowMist * 0.22 * (1.0 - exp(-dist * 0.035)), 0.0, 0.92);
-          col = mix(col, uFogColor + vec3(0.10, 0.10, 0.06) * shaft, fTot);
+          // v0.9.5: thinner valley fog so tower, arch, trees and horizon keep contrast; shafts stay on
+          float fTot = clamp(fogF + lowMist * 0.035 * (1.0 - exp(-dist * 0.012)), 0.0, 0.28);
+          col = mix(col, uFogColor + vec3(0.08, 0.08, 0.05) * shaft, fTot);
         } else {
           col = mix(col, uFogColor, clamp(fogF, 0.0, 0.85));
         }
@@ -1059,6 +1113,7 @@
       uniform int uSsr;
       uniform int uFog;
       uniform int uHdr;
+      uniform int uSceneKind;
       out vec4 fragColor;
       void main() {
         vec3 col = texture(uColorTex, vUv).rgb;
@@ -1154,6 +1209,7 @@
           scattered /= float(taps);
           float height = 1.0 - 0.45 * vUv.y;
           float density = (uFog == 2 ? 0.18 : 0.34) * height * (0.55 + 0.9 * scattered);
+          if (uSceneKind == 1) density *= 0.18;
           col = mix(col, vec3(0.32, 0.40, 0.50), clamp(density, 0.0, 0.55));
         }
         // HDR 2: local highlight adaptation using eight neighboring samples, then a wider shoulder
@@ -1885,23 +1941,23 @@
         // Central glowing spell orb
         opaqueList.push({
           mesh: this.meshes.rockLo, mat: 4,
-          model: SC.makeModel(0, 2.1, 0.4, tSec * 1.4, tSec * 2.1, 0, 0.58 * pulse, 0.58 * pulse, 0.58 * pulse),
-          color: [0.95, 1.35, 1.75, 1], uv: [1, 1, 0, 0], shadow: false
+          model: SC.makeModel(0, 2.1, 0.4, tSec * 1.4, tSec * 2.1, 0, 0.20 * pulse, 0.20 * pulse, 0.20 * pulse),
+          color: [0.55, 0.85, 1.15, 1], uv: [1, 1, 0, 0], shadow: false
         });
         // 3 spinning tilted spell shockwave rings
         opaqueList.push({
           mesh: this.meshes.spellRing, mat: 4,
-          model: SC.makeModel(0, 2.1, 0.4, 0.55 + tSec * 0.9, tSec * 1.6, 0.3, 1.45 * pulse, 1.45 * pulse, 1.45 * pulse),
+          model: SC.makeModel(0, 2.1, 0.4, 0.55 + tSec * 0.9, tSec * 1.6, 0.3, 0.40 * pulse, 0.40 * pulse, 0.40 * pulse),
           color: [0.35, 1.15, 1.65, 1], uv: [1, 1, 0, 0], shadow: false
         });
         opaqueList.push({
           mesh: this.meshes.spellRing, mat: 4,
-          model: SC.makeModel(0, 2.1, 0.4, -0.75, -tSec * 1.9, 0.65 + tSec * 0.7, 2.05, 2.05, 2.05),
+          model: SC.makeModel(0, 2.1, 0.4, -0.75, -tSec * 1.9, 0.65 + tSec * 0.7, 0.50, 0.50, 0.50),
           color: [1.55, 0.45, 1.45, 1], uv: [1, 1, 0, 0], shadow: false
         });
         opaqueList.push({
           mesh: this.meshes.spellRing, mat: 4,
-          model: SC.makeModel(0, 2.1, 0.4, 1.15, tSec * 1.1, -0.5, 2.65, 2.65, 2.65),
+          model: SC.makeModel(0, 2.1, 0.4, 1.15, tSec * 1.1, -0.5, 0.58, 0.58, 0.58),
           color: [1.55, 0.95, 0.28, 1], uv: [1, 1, 0, 0], shadow: false
         });
 
@@ -1912,14 +1968,14 @@
           const lx = hw.l[12], ly = hw.l[13], lz = hw.l[14];
           if (ch.weapon === 'sword') {
             opaqueList.push({
-              mesh: this.meshes.stoneBlock, mat: 4,
-              model: SC.makeModel(rx, ry + 0.42, rz, 0.35, ch.yaw, -0.45, 0.065, 1.25, 0.12),
+              mesh: this.meshes.stoneBlock, mat: 6,
+              model: SC.makeModel(rx, ry + 0.48, rz, 0.35, ch.yaw, -0.45, 0.055, 1.45, 0.035),
               color: [ch.weaponCol[0], ch.weaponCol[1], ch.weaponCol[2], 1], uv: [1, 1, 0, 0], shadow: true
             });
           } else if (ch.weapon === 'staff') {
             opaqueList.push({
               mesh: this.meshes.trunk, mat: 0,
-              model: SC.makeModel(rx, ry + 0.25, rz, 0.15, ch.yaw, 0.15, 0.04, 1.85, 0.04),
+              model: SC.makeModel(rx, ry + 0.35, rz, 0.15, ch.yaw, 0.15, 0.075, 2.35, 0.075),
               color: [0.36, 0.26, 0.18, 1], uv: [1, 1, 0, 0], shadow: true
             });
             opaqueList.push({
@@ -1940,12 +1996,12 @@
             // Shield on left hand + spear on right hand
             opaqueList.push({
               mesh: this.meshes.stoneBlock, mat: 6,
-              model: SC.makeModel(lx, ly + 0.1, lz, 0, ch.yaw, 0, 0.52, 0.72, 0.09),
+              model: SC.makeModel(lx, ly + 0.12, lz, 0, ch.yaw, 0, 0.42, 0.58, 0.12),
               color: [ch.weaponCol[0], ch.weaponCol[1], ch.weaponCol[2], 1], uv: [1, 1, 0, 0], shadow: true
             });
             opaqueList.push({
               mesh: this.meshes.trunk, mat: 4,
-              model: SC.makeModel(rx, ry + 0.35, rz, 0.8, ch.yaw, 0, 0.045, 1.5, 0.045),
+              model: SC.makeModel(rx, ry + 0.45, rz, 0.8, ch.yaw, 0, 0.08, 2.05, 0.08),
               color: [0.95, 0.85, 0.55, 1], uv: [1, 1, 0, 0], shadow: true
             });
           }
@@ -2062,7 +2118,7 @@
 
       const sceneKind = sceneId === 'A' ? 0 : (sceneId === 'B' ? 1 : (sceneId === 'C' ? 2 : 3));
       const numLights = QUICK_MODE ? Math.min(S.lights, 16) : S.lights;
-      const fogDensity = sceneId === 'B' ? 0.0085 : (sceneId === 'A' ? 0.026 : 0.012);
+      const fogDensity = sceneId === 'B' ? 0.0021 : (sceneId === 'A' ? 0.026 : 0.012);
 
       const bindSceneCommon = (prog) => {
         gl.useProgram(prog);
@@ -2120,7 +2176,7 @@
       }
 
       // 2b) Opaque detail props (hitting exact S.draws & S.tris)
-      gl.uniform1i(uMat, 0);
+      gl.uniform1i(uMat, sceneId === 'B' ? 9 : 0);
       gl.uniform4f(uUv, 1, 1, 0, 0);
       for (let i = 0; i < detailPlan.length; i++) {
         const dp = detailPlan[i];
@@ -2239,6 +2295,7 @@
       gl.uniform1i(gl.getUniformLocation(this.progs.post, 'uSsr'), S.ssr);
       gl.uniform1i(gl.getUniformLocation(this.progs.post, 'uFog'), S.fog);
       gl.uniform1i(gl.getUniformLocation(this.progs.post, 'uHdr'), S.hdr);
+      gl.uniform1i(gl.getUniformLocation(this.progs.post, 'uSceneKind'), sceneKind);
       gl.bindVertexArray(null);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 

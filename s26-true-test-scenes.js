@@ -879,7 +879,7 @@
       blended.push({
         mesh: 'quad', mat: 8,
         model: makeModel(sx, 7.5, sz, 0, -0.55 + i * 0.12, -0.34, 3.6, 17.0, 1),
-        color: [0.95, 0.92, 0.78, 0.11], uv: [1, 1, 0, 0], z: sz
+        color: [0.95, 0.92, 0.78, 0.08], uv: [1, 1, 0, 0], z: sz
       });
     }
     for (let i = 0; i < 6; i++) {
@@ -887,7 +887,7 @@
       blended.push({
         mesh: 'quad', mat: 8,
         model: makeModel(mx, 1.6 + (i % 2) * 0.8, mz, 0, 0.4 * i, 0, 12.0, 3.2, 1),
-        color: [0.76, 0.84, 0.90, 0.16], uv: [1, 1, 0, 0], z: mz
+        color: [0.76, 0.84, 0.90, 0.05], uv: [1, 1, 0, 0], z: mz
       });
     }
 
@@ -899,7 +899,7 @@
       detail.push({
         mat: 0,
         model: makeModel(x, y + sc * 0.22, z, rng() * 0.4, rng() * 6.28, rng() * 0.4, sc * 1.1, sc * 0.65, sc),
-        color: [0.42 + rng() * 0.16, 0.46 + rng() * 0.14, 0.42 + rng() * 0.12, 1],
+        color: [0.34 + rng() * 0.12, 0.33 + rng() * 0.10, 0.28 + rng() * 0.08, 1],
         uv: [1, 1, 0, 0]
       });
     }
@@ -931,7 +931,7 @@
 
     // Grounded stone combat arena floor + stepped outer ring + carved central rune circle
     hero.push({ mesh: 'arenaFloor', mat: 0, model: makeModel(0, -0.25, 0, 0, 0, 0, 18.5, 0.5, 18.5), color: [0.36, 0.34, 0.39, 1], uv: [6, 6, 0, 0], shadow: false });
-    hero.push({ mesh: 'spellRing', mat: 4, model: makeModel(0, 0.04, 0.4, 0, 0, 0, 3.8, 0.12, 3.8), color: [0.35, 0.75, 1.35, 1], uv: [1, 1, 0, 0], shadow: false });
+    hero.push({ mesh: 'spellRing', mat: 4, model: makeModel(0, 0.04, 0.4, 0, 0, 0, 1.55, 0.12, 1.55), color: [0.35, 0.75, 1.35, 1], uv: [1, 1, 0, 0], shadow: false });
 
     // 12 perimeter arena pillars + flaming braziers
     for (let i = 0; i < 12; i++) {
@@ -949,12 +949,12 @@
 
     // 6 skinned humanoid combat characters (3 vs 3 facing the central spell clash!)
     const characters = [
-      { x: -2.2, y: 0, z:  1.4, yaw:  1.15, style: 'slash', phase: 0.0, tint: [0.58, 0.70, 0.88], weapon: 'sword',  weaponCol: [0.65, 0.95, 1.40] },
-      { x: -2.8, y: 0, z: -1.5, yaw:  2.25, style: 'cast',  phase: 1.2, tint: [0.44, 0.62, 0.92], weapon: 'staff',  weaponCol: [0.45, 1.15, 1.55] },
-      { x: -1.3, y: 0, z:  3.5, yaw:  0.42, style: 'guard', phase: 2.4, tint: [0.68, 0.74, 0.80], weapon: 'shield', weaponCol: [0.85, 0.72, 0.42] },
-      { x:  2.2, y: 0, z:  1.2, yaw: -1.20, style: 'slash', phase: 0.7, tint: [0.84, 0.36, 0.32], weapon: 'sword',  weaponCol: [1.45, 0.48, 0.25] },
-      { x:  2.7, y: 0, z: -1.6, yaw: -2.20, style: 'cast',  phase: 1.9, tint: [0.76, 0.34, 0.68], weapon: 'staff',  weaponCol: [1.35, 0.42, 1.45] },
-      { x:  1.4, y: 0, z:  3.3, yaw: -0.45, style: 'guard', phase: 3.1, tint: [0.72, 0.48, 0.34], weapon: 'shield', weaponCol: [0.78, 0.38, 0.26] }
+      { x: -0.95, y: 0, z:  1.4, yaw:  1.15, style: 'slash', phase: 0.0, tint: [0.22, 0.42, 0.78], weapon: 'sword',  weaponCol: [0.65, 0.95, 1.40] },
+      { x: -2.8, y: 0, z: -1.5, yaw:  2.25, style: 'cast',  phase: 1.2, tint: [0.16, 0.34, 0.72], weapon: 'staff',  weaponCol: [0.45, 1.15, 1.55] },
+      { x: -1.3, y: 0, z:  3.5, yaw:  0.42, style: 'guard', phase: 2.4, tint: [0.38, 0.46, 0.52], weapon: 'shield', weaponCol: [0.85, 0.72, 0.42] },
+      { x:  0.95, y: 0, z:  1.2, yaw: -1.20, style: 'slash', phase: 0.7, tint: [0.72, 0.18, 0.14], weapon: 'sword',  weaponCol: [1.45, 0.48, 0.25] },
+      { x:  2.7, y: 0, z: -1.6, yaw: -2.20, style: 'cast',  phase: 1.9, tint: [0.62, 0.16, 0.52], weapon: 'staff',  weaponCol: [1.35, 0.42, 1.45] },
+      { x:  1.4, y: 0, z:  3.3, yaw: -0.45, style: 'guard', phase: 3.1, tint: [0.62, 0.32, 0.16], weapon: 'shield', weaponCol: [0.78, 0.38, 0.26] }
     ];
 
     // Arena rubble, cracked flagstones, battle debris around the perimeter
