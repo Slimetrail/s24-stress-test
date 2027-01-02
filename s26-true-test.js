@@ -45,7 +45,7 @@
   // CENTRALIZED CONFIG BLOCK (all thresholds & constants in one place)
   // ==========================================================================
   const CONFIG = {
-    BUILD_ID: 's26-true-test-v0.9.8',
+    BUILD_ID: 's26-true-test-v0.9.9',
     SPEC_SHA256: '088c05218d99f0267e72730bbdac21915bd53328b14ccb9393e41c1dbb220d51',
     CREDITS: 'Designed and created by SlimeTrail Productions',
     BRIDGE_PRESET_HASH: 'a9aefc18fc714399',
@@ -1325,6 +1325,8 @@
       this.contextGeneration = 1;
       this.initializedGeneration = 0;
       this.contextLossSeq = 0;
+      this.lastContextLostAt = 0;
+      this.restoreFboError = null;
       this.restorePending = false;
       this.restoreGLErrors = [];
       this.rebuildingContext = false;
@@ -1627,6 +1629,12 @@
         if (result.changed_pixels < result.min_changed_pixels) failures.push('frozen_frame');
         if (result.resources.stale || result.resources.invalid) failures.push('invalid_or_stale_gl_resources');
       } catch (err) {
+        if (err && err.code === 'FBO_INCOMPLETE') {
+          err.atRestore = true;
+          this.restoreFboError = err;
+          this.fboError = err;
+          throw err;
+        }
         failures.push('restore_verification_error');
         result.error = String(err && err.message || err);
       }
@@ -3320,6 +3328,7 @@
     displayChangesThisSitting: 0,
     unknownEventsThisSitting: 0,
     externalEventQueue: [],
+    loopExternalEvents: [],
     lastBufSig: '',
     lastProbeAtMs: 0,
     probeHistory: [],
@@ -3381,13 +3390,19 @@
       document.addEventListener('freeze', () => {
         if (this.running) this.recordExternalEvent('freeze', 'Page frozen');
       });
+      window.addEventListener('blur', () => {
+        if (this.running) this.recordExternalEvent('window_blur', 'Window lost focus', false);
+      });
     },
 
-    recordExternalEvent(kind, detail) {
+    recordExternalEvent(kind, detail, interruptLoop) {
       const ev = { kind, detail, t: performance.now(), at: new Date().toISOString() };
-      this.externalEventQueue.push(ev);
-      // Hidden tabs pause requestAnimationFrame: end and save the active loop immediately.
-      if (this.activeLoopInterrupt) this.activeLoopInterrupt();
+      this.loopExternalEvents.push(ev);
+      if (interruptLoop !== false) {
+        this.externalEventQueue.push(ev);
+        // Hidden tabs pause requestAnimationFrame: end and save the active loop immediately.
+        if (this.activeLoopInterrupt) this.activeLoopInterrupt();
+      }
     },
 
     async acquireWakeLock() {
@@ -3866,7 +3881,9 @@
         !!(this.engine.gl && this.engine.gl.isContextLost());
 
       // Capture external events from the moment this attempt begins, including bridge startup.
+      const loopStartedAt = performance.now();
       this.externalEventQueue = [];
+      this.loopExternalEvents = [];
       const T = CONFIG.TIMING;
       const settleIvs = [];
       const intervals = [];
@@ -3915,9 +3932,47 @@
         const lostPhase = phaseOverride || state.phase;
         this.activeLoopInterrupt = null;
         state.phase = 'restore_check';
-        const lostAt = performance.now();
+        const nowAtDiscard = performance.now();
+        const lossAt = (this.engine.lastContextLostAt && this.engine.lastContextLostAt <= nowAtDiscard &&
+          (this.engine.lastContextLostAt >= loopStartedAt || startedInRestoreWindow))
+          ? this.engine.lastContextLostAt : nowAtDiscard;
+        const extWindowStart = Math.min(loopStartedAt, lossAt);
+        const extWindowEnd = lossAt + T.ctxExtWindowMs;
+        const getMatchedExternalEvents = () => this.loopExternalEvents.filter((e) => e.t >= extWindowStart && e.t <= extWindowEnd);
+        const handleRestoreFboRefusal = async (fboErr) => {
+          this.engine.restoreFboError = null;
+          fboErr.atRestore = true;
+          const matchedExt = getMatchedExternalEvents();
+          const fboRec = {
+            phase: lostPhase,
+            context_lost: true,
+            context_restored: true,
+            context_restore: true,
+            context_restore_verified: false,
+            context_restore_retry: false,
+            context_restore_failed: true,
+            refused_incomplete_framebuffer: true,
+            fbo: fboErr.fbo,
+            framebuffer_status: fboErr.fboStatus,
+            verdict: 'refused_incomplete_framebuffer',
+            context_loss_at_ms: lossAt,
+            context_loss_ext_window_ms: T.ctxExtWindowMs,
+            external_events: matchedExt
+          };
+          if (originalRecordHash) {
+            fboRec.original_record_hash = originalRecordHash;
+            fboRec.original_loop_discarded = true;
+          }
+          await discard('refused_incomplete_framebuffer', fboRec);
+          throw fboErr;
+        };
+
         let restored = false;
-        while (performance.now() - lostAt < T.ctxRestoreTimeoutMs) {
+        while (performance.now() - lossAt < T.ctxRestoreTimeoutMs) {
+          const pendingFboErr = this.engine.restoreFboError || this.engine.fboError;
+          if (pendingFboErr && pendingFboErr.code === 'FBO_INCOMPLETE') {
+            return await handleRestoreFboRefusal(pendingFboErr);
+          }
           if (!this.engine.contextLost && this.engine.gl && !this.engine.gl.isContextLost()) {
             restored = true;
             break;
@@ -3925,10 +3980,20 @@
           if (this.stopRequested) break;
           await new Promise((r) => setTimeout(r, 200));
         }
+        const postWaitFboErr = this.engine.restoreFboError || this.engine.fboError;
+        if (postWaitFboErr && postWaitFboErr.code === 'FBO_INCOMPLETE') {
+          return await handleRestoreFboRefusal(postWaitFboErr);
+        }
+
         let check = null;
         if (restored && !this.stopRequested) {
           try {
             check = await this.engine.verifyRestoredContext(isBridge ? 'BRIDGE' : sceneId, S);
+          } catch (err) {
+            if (err && err.code === 'FBO_INCOMPLETE') {
+              return await handleRestoreFboRefusal(err);
+            }
+            throw err;
           } finally {
             this.syncDeviceLimits();
           }
@@ -3937,21 +4002,49 @@
           }));
           restored = !this.engine.contextLost && !!this.engine.gl && !this.engine.gl.isContextLost();
         }
+        const postCheckFboErr = this.engine.restoreFboError || this.engine.fboError;
+        if (postCheckFboErr && postCheckFboErr.code === 'FBO_INCOMPLETE') {
+          return await handleRestoreFboRefusal(postCheckFboErr);
+        }
 
+        // DESIGN.md L66: wait out the 2 s post-loss window if no external event has been logged yet.
+        while (!this.stopRequested && getMatchedExternalEvents().length === 0 && performance.now() < extWindowEnd) {
+          const wFboErr = this.engine.restoreFboError || this.engine.fboError;
+          if (wFboErr && wFboErr.code === 'FBO_INCOMPLETE') {
+            return await handleRestoreFboRefusal(wFboErr);
+          }
+          await new Promise((r) => setTimeout(r, 50));
+        }
+
+        const matchedExt = getMatchedExternalEvents();
+        const hasExternal = matchedExt.length > 0;
+        const cause = hasExternal ? 'external' : 'self_caused';
         const ok = !!(check && check.ok && !this.engine.restorePending);
         const retryAgain = !!(check && !check.ok && check.failures.includes('context_lost'));
-        const reason = restored && check && !check.ok && !retryAgain ? 'context_restore_check_failed' : 'context_restore_window';
+        const reason = restored && check && !check.ok && !retryAgain
+          ? 'context_restore_check_failed'
+          : (!restored
+            ? (hasExternal ? 'webgl_context_lost_external_no_restore' : 'webgl_context_lost_self_caused_no_restore')
+            : (hasExternal ? 'webgl_context_lost_external' : 'webgl_context_lost_self_caused'));
+        const reasonFlags = ['context_restore_window', reason];
+        for (const e of matchedExt) if (!reasonFlags.includes(e.kind)) reasonFlags.push(e.kind);
         const info = {
           phase: lostPhase,
+          reason_flags: reasonFlags,
           context_lost: true,
           context_restored: restored,
           context_restore: true,
           context_restore_verified: ok,
-          context_restore_retry: ok || retryAgain,
+          context_loss_cause: cause,
+          context_loss_external: hasExternal,
+          context_loss_self_caused: !hasExternal,
+          context_loss_at_ms: lossAt,
+          context_loss_ext_window_ms: T.ctxExtWindowMs,
+          context_restore_retry: hasExternal && (ok || retryAgain),
           context_restore_failed: !ok && !this.stopRequested && !retryAgain,
-          interrupted: true,
+          interrupted: hasExternal,
           verdict: 'discarded',
-          external_events: this.externalEventQueue.slice(),
+          external_events: matchedExt,
           restore_check: check
         };
         if (originalRecordHash) {
@@ -4512,36 +4605,88 @@
             return { pause: true, pauseReason: 'Charger plugged in; unplug and tap Resume.' };
           }
 
-          if (loopRes.context_restore) {
+          if (loopRes.context_restore || loopRes.context_lost) {
             C.active_loop = null;
+            if (loopRes.context_loss_self_caused || !loopRes.context_loss_external) {
+              // DESIGN.md L66: self-caused WebGL context loss fails the rung for every active target
+              // with NO retest. Verified restore within 10 s continues under that verdict; otherwise
+              // save and pause requiring manual Resume.
+              if (activeTargets.T60) standingFails.T60 = true;
+              if (activeTargets.T120 && this.campaign.t120_status === 'active') standingFails.T120 = true;
+              const failReason = loopRes.reason || 'webgl_context_lost_self_caused';
+              const failedTargets = [];
+              if (activeTargets.T60) failedTargets.push('T60');
+              if (activeTargets.T120 && this.campaign.t120_status === 'active') failedTargets.push('T120');
+              sceneResults[sceneId] = {
+                pass60: false,
+                pass120: false,
+                context_lost: true,
+                context_loss_cause: 'self_caused',
+                context_restored: !!loopRes.context_restored,
+                context_restore_verified: !!loopRes.context_restore_verified,
+                reason: failReason,
+                t60: null,
+                t120: null
+              };
+              const failVerdict = {
+                pass60: false,
+                pass120: false,
+                context_lost: true,
+                context_loss_cause: 'self_caused',
+                reason: failReason,
+                failed_targets: failedTargets,
+                sceneResults
+              };
+              P.terminal = clone(failVerdict);
+              await this.logRecord('rung_verdict', {
+                label: label,
+                rung_index: P.rung_index,
+                stage: C.stage || null,
+                scene: sceneId,
+                verdict: 'fail',
+                reason: failReason,
+                context_loss_cause: 'self_caused',
+                context_restored: !!loopRes.context_restored,
+                context_restore_verified: !!loopRes.context_restore_verified,
+                pass60: false,
+                pass120: false,
+                failed_targets: failedTargets
+              });
+              await this.saveCheckpointNow();
+              if (!loopRes.context_restore_verified) {
+                return {
+                  pause: true,
+                  context_lost_pause: true,
+                  pauseReason: loopRes.context_restored
+                    ? 'WebGL context restore verification failed (self-caused loss); rung failed, no loop was scored.'
+                    : 'WebGL context lost (self-caused) and did not restore within 10 s; rung failed. Manual Resume required.'
+                };
+              }
+              return clone(P.terminal);
+            }
+
+            // External context loss (DESIGN.md L66-68)
             if (!loopRes.context_restore_retry) {
               await this.saveCheckpointNow();
-              return { pause: true, pauseReason: loopRes.context_restored
-                ? 'WebGL context restore verification failed; no loop was scored.'
-                : 'WebGL context lost and did not restore within 10 s.' };
+              return {
+                pause: true,
+                context_lost_pause: true,
+                pauseReason: loopRes.context_restored
+                  ? 'WebGL context restore verification failed; no loop was scored.'
+                  : 'WebGL context lost and did not restore within 10 s. Manual Resume required.'
+              };
             }
-            P.contextRestoreRetries = (P.contextRestoreRetries || 0) + 1;
-            if (P.contextRestoreRetries > CONFIG.TIMING.maxInterruptsPerRung) {
-              const failure = { inconclusive: true, reason: 'too_many_interruptions', sceneResults };
-              P.terminal = clone(failure);
-              await this.saveCheckpointNow();
-              return failure;
-            }
-            await this.saveCheckpointNow();
-            continue; // rerun the same scene after a verified restore
-          }
-
-          // WebGL context loss without restore -> save & pause
-          if (loopRes.context_lost && !loopRes.context_restored) {
-            return { pause: true, pauseReason: 'WebGL context lost and did not restore within 10 s.' };
           }
 
           // Reference check AFTER loop (Section 4: bounds the loop; verdict final only after this)
-          const postRef = await this.runReferenceCheck(false, label + ':post:' + sceneId);
-          const postAction = this.handleRefResult(postRef, 'search');
-          if (postAction.pause) {
-            await this.discardAfterReference(loopRes, postAction);
-            return { pause: true, pauseReason: postAction.reason };
+          let postAction = { pause: false, changed: false, unstableInterrupted: false };
+          if (!loopRes.context_restore && !loopRes.interrupted) {
+            const postRef = await this.runReferenceCheck(false, label + ':post:' + sceneId);
+            postAction = this.handleRefResult(postRef, 'search');
+            if (postAction.pause) {
+              await this.discardAfterReference(loopRes, postAction);
+              return { pause: true, pauseReason: postAction.reason };
+            }
           }
 
           // Addendum #3: If a refresh change happened in postRef, it invalidates the just-completed
@@ -4555,17 +4700,52 @@
             P.rungInterrupts++;
             C.active_loop = null;
             let failure = null;
+            const buildInconclusive = (incReason) => {
+              const incTargets = [];
+              const failedTargets = [];
+              if (activeTargets.T60) {
+                if (standingFails.T60) failedTargets.push('T60');
+                else incTargets.push('T60');
+              }
+              if (activeTargets.T120 && this.campaign.t120_status === 'active') {
+                if (standingFails.T120) failedTargets.push('T120');
+                else incTargets.push('T120');
+              }
+              return {
+                inconclusive: true,
+                reason: incReason,
+                inconclusive_targets: incTargets,
+                failed_targets: failedTargets,
+                pass60: false,
+                pass120: false,
+                sceneResults
+              };
+            };
             if (P.rungInterrupts > CONFIG.TIMING.maxInterruptsPerRung) {
-              failure = { inconclusive: true, reason: 'too_many_interruptions', sceneResults };
+              failure = buildInconclusive('too_many_interruptions');
             } else if (sceneRetests[sceneId] < CONFIG.TIMING.maxRetestsPerScenePerRung) {
               sceneRetests[sceneId]++;
             } else {
-              failure = { inconclusive: true, reason: 'scene_interrupted_twice', sceneResults };
+              failure = buildInconclusive('scene_interrupted_twice');
             }
-            if (failure) P.terminal = clone(failure);
+            if (failure) {
+              P.terminal = clone(failure);
+              await this.logRecord('rung_verdict', {
+                label: label,
+                rung_index: P.rung_index,
+                stage: C.stage || null,
+                scene: sceneId,
+                verdict: 'inconclusive',
+                reason: failure.reason,
+                inconclusive_targets: failure.inconclusive_targets,
+                failed_targets: failure.failed_targets,
+                rung_interrupts: P.rungInterrupts,
+                scene_retests: clone(sceneRetests)
+              });
+            }
             await this.saveCheckpointNow();
             if (failure) return failure;
-            continue; // rerun only this scene's window
+            continue; // rerun only this scene's window (1 retest per scene per rung)
           }
 
           // Uninterrupted completed loop (or unexcused WebGL context loss)
@@ -4751,13 +4931,24 @@
         C.active_search_ms += (performance.now() - tStart);
         if (presetRes.aborted || presetRes.pause) return this.pauseAndShow(presetRes.pauseReason || 'Paused');
 
-        if (presetRes.pass60) C.candidate_60 = clone(C.S);
-        if (presetRes.pass120 && C.t120_status === 'active') {
-          C.candidate_120 = clone(C.S);
-        } else if (C.t120_status === 'active' && !presetRes.pass120) {
-          // Addendum #2: Separate downward T120 q-search, interleaved so it never delays content/CPU
-          C.downwardQ.needed = true;
-          C.downwardQ.active = true;
+        if (presetRes.inconclusive) {
+          C.preset_inconclusive = true;
+          C.preset_inconclusive_reason = presetRes.reason || 'inconclusive';
+          C.preset_inconclusive_targets = presetRes.inconclusive_targets || [];
+          this.addFlag('lower_bound');
+          if (C.t120_status === 'active' && presetRes.failed_targets && presetRes.failed_targets.includes('T120')) {
+            C.downwardQ.needed = true;
+            C.downwardQ.active = true;
+          }
+        } else {
+          if (presetRes.pass60) C.candidate_60 = clone(C.S);
+          if (presetRes.pass120 && C.t120_status === 'active') {
+            C.candidate_120 = clone(C.S);
+          } else if (C.t120_status === 'active' && !presetRes.pass120) {
+            // Addendum #2: Separate downward T120 q-search, interleaved so it never delays content/CPU
+            C.downwardQ.needed = true;
+            C.downwardQ.active = true;
+          }
         }
         C.preset_done = true;
         C.stage = 'search';
@@ -4806,7 +4997,12 @@
             const qRes = await this.evaluateRung(qS, 'Downward T120 q=' + mid, { T60: false, T120: true });
             C.active_search_ms += (performance.now() - t0);
             if (qRes.aborted || qRes.pause) return this.pauseAndShow(qRes.pauseReason || 'Paused');
-            if (qRes.pass120) { dq.lo = mid; dq.bestQ = mid; dq.bestS = qS; C.candidate_120 = clone(qS); }
+            if (qRes.inconclusive) {
+              dq.active = false;
+              dq.done = true;
+              dq.status = 'inconclusive';
+              this.addFlag('lower_bound');
+            } else if (qRes.pass120) { dq.lo = mid; dq.bestQ = mid; dq.bestS = qS; C.candidate_120 = clone(qS); }
             else { dq.hi = mid; }
             C.rung_progress = null;
             C.search_steps = this.simRungCounter;
@@ -4864,6 +5060,9 @@
           ax.status = 'inconclusive';
           ax.active = false;
           this.addFlag('lower_bound');
+          if (res.failed_targets && res.failed_targets.includes('T120') && C.candidate_120) {
+            this.addFlag('order_limited');
+          }
           C.rung_progress = null;
           C.search_steps = this.simRungCounter;
           await this.saveCheckpointNow('running');
@@ -5207,7 +5406,7 @@
         await this.saveCheckpointNow('running');
         const holdOutcome = await this.runSustainedHold(holdS, targetKey);
         if (holdOutcome.aborted) return this.pauseAndShow('Stopped during ' + targetKey + ' hold.');
-        if (holdOutcome.charging) return this.pauseAndShow(holdOutcome.reason);
+        if (holdOutcome.charging || holdOutcome.pause) return this.pauseAndShow(holdOutcome.reason);
         C.hold_attempts = (C.hold_attempts || 0) + 1;
 
         if (holdOutcome.invalid) {
@@ -5314,7 +5513,10 @@
       while (stepDowns <= CONFIG.TIMING.confirmMaxStepDowns) {
         const r1 = await this.evaluateRung(candS, 'Confirm ' + targetKey + ' (pass 1)', { T60: !is120, T120: is120 });
         if (r1.aborted) { await this.pauseAndShow('Stopped during confirmation.'); return { done: true }; }
-        if (r1.pause) return { invalid: true, reason: r1.pauseReason || 'paused' };
+        if (r1.pause) {
+          if (r1.context_lost_pause) { await this.pauseAndShow(r1.pauseReason || 'Paused'); return { done: true }; }
+          return { invalid: true, reason: r1.pauseReason || 'paused' };
+        }
         if (r1.inconclusive) return { invalid: true, reason: 'confirmation inconclusive: ' + r1.reason };
         const ok1 = is120 ? r1.pass120 : r1.pass60;
 
@@ -5342,7 +5544,11 @@
           // Capped / cut-short (or no higher step exists): confirm S twice without inventing a higher step.
           const r2 = await this.evaluateRung(candS, 'Confirm ' + targetKey + ' (pass 2, no higher step)', { T60: !is120, T120: is120 });
           if (r2.aborted) { await this.pauseAndShow('Stopped during confirmation.'); return { done: true }; }
-          if (r2.pause) return { invalid: true, reason: r2.pauseReason || 'paused' };
+          if (r2.pause) {
+            if (r2.context_lost_pause) { await this.pauseAndShow(r2.pauseReason || 'Paused'); return { done: true }; }
+            return { invalid: true, reason: r2.pauseReason || 'paused' };
+          }
+          if (r2.inconclusive) return { invalid: true, reason: 'confirmation inconclusive: ' + r2.reason };
           if (is120 ? r2.pass120 : r2.pass60) {
             C.confirm_step = { axis: lastAxis, mode: 'twice_same_S', capped_or_cut: cappedOrCut };
             await this.logRecord('confirmation', { target: targetKey, step: C.confirm_step, S: candS });
@@ -5354,7 +5560,11 @@
         } else {
           const rUp = await this.evaluateRung(nextUp, 'Confirm ' + targetKey + ' (+1 fine step on ' + lastAxis + ')', { T60: !is120, T120: is120 });
           if (rUp.aborted) { await this.pauseAndShow('Stopped during confirmation.'); return { done: true }; }
-          if (rUp.pause) return { invalid: true, reason: rUp.pauseReason || 'paused' };
+          if (rUp.pause) {
+            if (rUp.context_lost_pause) { await this.pauseAndShow(rUp.pauseReason || 'Paused'); return { done: true }; }
+            return { invalid: true, reason: rUp.pauseReason || 'paused' };
+          }
+          if (rUp.inconclusive) return { invalid: true, reason: 'confirmation inconclusive: ' + rUp.reason };
           const upOk = is120 ? rUp.pass120 : rUp.pass60;
           if (upOk) this.addFlag('ceiling >= +1 step');
           C.confirm_step = { axis: lastAxis, mode: '+1_fine_step', next_S: nextUp, next_passed: upOk };
@@ -5392,8 +5602,38 @@
           if (res.external_events && res.external_events.some((e) => e.kind === 'charging_started')) {
             return { charging: true, reason: 'Charger plugged in; unplug and tap Resume.' };
           }
-          if (res.interrupted || res.context_lost) {
-            return { invalid: true, reason: 'Interruption/context loss invalidated ' + targetKey + ' hold.' };
+          if (res.context_lost) {
+            if (res.context_loss_self_caused || !res.context_loss_external) {
+              if (!res.context_restore_verified) {
+                return {
+                  pause: true,
+                  reason: res.context_restored
+                    ? 'WebGL context restore verification failed (self-caused loss) during ' + targetKey + ' hold.'
+                    : 'WebGL context lost (self-caused) during ' + targetKey + ' hold and did not restore within 10 s. Manual Resume required.'
+                };
+              }
+              return {
+                pass: false,
+                context_lost: true,
+                context_loss_cause: 'self_caused',
+                reason: res.reason || 'webgl_context_lost_self_caused',
+                perScene: {},
+                allBlocksPassed: false,
+                heatDriftFired: false
+              };
+            }
+            if (!res.context_restore_verified) {
+              return {
+                pause: true,
+                reason: res.context_restored
+                  ? 'WebGL context restore verification failed during ' + targetKey + ' hold.'
+                  : 'WebGL context lost during ' + targetKey + ' hold and did not restore within 10 s. Manual Resume required.'
+              };
+            }
+            return { invalid: true, reason: 'External interruption (context loss) invalidated ' + targetKey + ' hold.' };
+          }
+          if (res.interrupted) {
+            return { invalid: true, reason: 'External interruption invalidated ' + targetKey + ' hold.' };
           }
 
           const postRef = await this.runReferenceCheck(false, 'hold:post:b' + b + ':' + sceneId);
@@ -5778,7 +6018,9 @@
           const C = this.campaign;
           const loop = C.active_loop || null;
           const refusal = {
-            reason: 'framebuffer_incomplete',
+            reason: 'refused_incomplete_framebuffer',
+            refusal_code: 'refused_incomplete_framebuffer',
+            at_restore: !!err.atRestore,
             message: message,
             fbo: err.fbo,
             framebuffer_status: err.fboStatus,
@@ -5793,6 +6035,7 @@
           };
           C.fbo_refusal = refusal;
           this.addFlag('framebuffer_incomplete');
+          this.addFlag('refused_incomplete_framebuffer');
           C.active_loop = null;
           $('phaseLine').textContent = message;
           const showRefusal = () => {
@@ -5808,8 +6051,8 @@
           };
           showRefusal();
           try {
-            await this.logRecord('framebuffer_incomplete', refusal);
-            await this.pauseAndShow(message);
+            await this.logRecord('refused_incomplete_framebuffer', refusal);
+            await this.pauseAndShow('refused_incomplete_framebuffer: ' + message);
           } catch (saveErr) {
             this.showScreen('start');
             $('blockBanner').style.display = 'block';
@@ -5896,6 +6139,8 @@
         if (this.engine) {
           this.engine.contextLost = true;
           this.engine.restorePending = true;
+          this.engine.restoreFboError = null;
+          this.engine.lastContextLostAt = performance.now();
           this.engine.contextLossSeq++;
         }
         if (this.activeLoopInterrupt && this.activeLoopState &&
@@ -5906,11 +6151,20 @@
       cv.addEventListener('webglcontextrestored', () => {
         if (this.engine) {
           this.engine.contextLost = false;
+          this.engine.lastContextLostAt = 0;
+          this.engine.restoreFboError = null;
           try {
             this.engine.restoreContextResources();
           } catch (err) {
-            this.engine.contextLost = true;
-            $('phaseLine').textContent = 'Graphics could not be restored: ' + String(err && err.message || err);
+            if (err && err.code === 'FBO_INCOMPLETE') {
+              err.atRestore = true;
+              this.engine.restoreFboError = err;
+              this.engine.fboError = err;
+              $('phaseLine').textContent = 'refused_incomplete_framebuffer: ' + String(err.message);
+            } else {
+              this.engine.contextLost = true;
+              $('phaseLine').textContent = 'Graphics could not be restored: ' + String(err && err.message || err);
+            }
           }
         }
       });
