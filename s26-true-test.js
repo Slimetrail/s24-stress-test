@@ -45,7 +45,7 @@
   // CENTRALIZED CONFIG BLOCK (all thresholds & constants in one place)
   // ==========================================================================
   const CONFIG = {
-    BUILD_ID: 's26-true-test-v0.9.6',
+    BUILD_ID: 's26-true-test-v0.9.7',
     SPEC_SHA256: '088c05218d99f0267e72730bbdac21915bd53328b14ccb9393e41c1dbb220d51',
     CREDITS: 'Designed and created by SlimeTrail Productions',
     BRIDGE_PRESET_HASH: 'a9aefc18fc714399',
@@ -1639,6 +1639,7 @@
     ensureFBOs(S) {
       const gl = this.gl;
       if (this.fboError) throw this.fboError;
+      const previousBufferInfo = this.bufferInfo;
       const dpr = window.devicePixelRatio || 1;
       const cssW = Math.max(320, window.innerWidth || 412);
       const cssH = Math.max(320, window.innerHeight || 915);
@@ -1689,10 +1690,12 @@
         this.bufferInfo.native_device_limits = clone(this.nativeDeviceLimits);
       }
 
-      if (this.cv.width !== bufW || this.cv.height !== bufH) {
+      const canvasResized = this.cv.width !== bufW || this.cv.height !== bufH;
+      if (canvasResized) {
         this.cv.width = bufW;
         this.cv.height = bufH;
       }
+      this.bufferInfo.actual_size = { width: this.cv.width, height: this.cv.height };
       if (this.hudCv.width !== cssW || this.hudCv.height !== cssH) {
         this.hudCv.width = cssW;
         this.hudCv.height = cssH;
@@ -1755,6 +1758,10 @@
         this.checkFBO(fbo, 'shadow');
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         this.shadowFbo = { fbo, tex, size: shSize };
+      }
+      if (this.onBufferChange && (canvasResized || !previousBufferInfo ||
+          canonicalJson(previousBufferInfo) !== canonicalJson(this.bufferInfo))) {
+        this.onBufferChange();
       }
       this.verifyAllFBOs();
     }
@@ -3238,18 +3245,16 @@
       const info = this.engine && this.engine.bufferInfo;
       if (!C || !info) return;
       const D = C.device_limits || { configurations: [], rungs: [] };
-      Object.assign(D, clone(info));
       const key = canonicalJson(info);
       if (!D.configurations.some((x) => canonicalJson(x) === key)) D.configurations.push(clone(info));
+      const selected = C.device_limits_from_scored && C.last_scored_buffer ? C.last_scored_buffer : info;
+      Object.assign(D, clone(selected));
       const capped = D.configurations.filter((x) => x.device_limit_capped);
       D.device_limit_capped = capped.length > 0;
       D.lower_bound = capped.length > 0;
       D.pass_at_stated_res = capped.length === 0;
       D.flags = capped.length ? ['device_limit_capped', 'lower_bound'] : [];
       if (capped.length) {
-        // Keep the capped configuration as the campaign summary even if a later rung fits.
-        const last = capped[capped.length - 1];
-        Object.assign(D, clone(last));
         this.addFlag('device_limit_capped');
         this.addFlag('lower_bound');
       }
@@ -3273,6 +3278,12 @@
     },
 
     async logRecord(type, data) {
+      if (type === 'scene_loop' && data.scored && data.buffer) {
+        this.campaign.last_scored_buffer = clone(data.buffer);
+        this.campaign.device_limits_from_scored = true;
+      } else if (type === 'scene_loop_discarded' && this.campaign.last_scored_buffer) {
+        this.campaign.device_limits_from_scored = true;
+      }
       this.syncDeviceLimits();
       const linked = Object.assign({}, data);
       const active = this.campaign.active_loop;
@@ -3544,6 +3555,10 @@
         }
       }
       const loopBufferInfo = !isBridge && this.engine.bufferInfo ? clone(this.engine.bufferInfo) : null;
+      if (loopBufferInfo) {
+        C.device_limits_from_scored = false;
+        this.syncDeviceLimits();
+      }
       if (loopBufferInfo && loopBufferInfo.device_limit_capped) {
         if (this.activeRungCap && !this.activeRungCap.buffer) this.activeRungCap.buffer = clone(loopBufferInfo);
         if (!isBridge && C.rung_progress && C.current_run === 1 && !label.startsWith('Hold ')) {
@@ -5290,6 +5305,14 @@
           if (!e.probeFbo || gl.isFramebuffer(e.probeFbo.fbo) === false) e.buildProbeFBO();
         }
         delete this.campaign.fbo_refusal;
+        this.engine.onBufferChange = () => {
+          if (this.campaign && this.engine && this.campaign === this.deviceLimitsCampaign) {
+            this.campaign.device_limits_from_scored = false;
+            this.syncDeviceLimits();
+          }
+        };
+        this.deviceLimitsCampaign = this.campaign;
+        if (!this.campaign.last_scored_buffer) this.campaign.device_limits_from_scored = false;
         this.engine.prepareFBOs(this.campaign.S || CONFIG.PRESET);
         this.syncDeviceLimits();
         await this.saveCheckpointNow();
@@ -5449,6 +5472,10 @@
 
     finishAndShowSummary(title) {
       const C = this.campaign;
+      if (C.last_scored_buffer) {
+        C.device_limits_from_scored = true;
+        this.syncDeviceLimits();
+      }
       if (this.engine) this.collectBloomTiming(this.engine.appliedS ? (this.engine.appliedS.bloom || 0) : 0);
       this.showScreen('summary');
       $('sumTitle').textContent = title;
@@ -5500,6 +5527,14 @@
       const cp = this.campaign || await Store.loadCheckpoint();
       if (!cp) return null;
       const records = await Store.getRecords(cp.campaign_id);
+      if (cp === this.campaign && !this.running) {
+        const lastScored = records.slice().reverse().find((r) => r.type === 'scene_loop' && r.scored && r.buffer);
+        if (lastScored) {
+          cp.last_scored_buffer = clone(lastScored.buffer);
+          cp.device_limits_from_scored = true;
+          this.syncDeviceLimits();
+        }
+      }
       const payload = {
         schema: 's26-true-test-result-v1',
         credits: CONFIG.CREDITS,
