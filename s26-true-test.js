@@ -24,6 +24,8 @@
   const PASS_LOOPS = QUICK_MODE && qs.get('passloops') === '1';
   // Quick-mode-only test hook: sittingms=N shortens the sitting auto-pause limit to N ms.
   const SITTING_TEST_MS = QUICK_MODE && qs.has('sittingms') ? Number(qs.get('sittingms')) : null;
+  // Quick-mode-only test hook: downcap=N raises the quick down-ladder and refine caps.
+  const DOWNCAP_TEST = QUICK_MODE && qs.has('downcap') ? Number(qs.get('downcap')) : null;
   const QUICK_STEP_CAP = FORCE_FAIL_AXIS ? 14 : 3;
   // Quick-only: bridgetimeout=1 forces the bridge loop to time out.
   const FORCE_BRIDGE_TIMEOUT = QUICK_MODE && qs.get('bridgetimeout') === '1';
@@ -47,7 +49,7 @@
   // CENTRALIZED CONFIG BLOCK (all thresholds & constants in one place)
   // ==========================================================================
   const CONFIG = {
-    BUILD_ID: 's26-true-test-v0.9.13',
+    BUILD_ID: 's26-true-test-v0.9.14',
     SPEC_SHA256: '335824341b0c7c3cf39c16303ce887e5e08626175891c010d4a96f2308a75eee',
     CREDITS: 'Designed and created by SlimeTrail Productions',
     BRIDGE_PRESET_HASH: 'a9aefc18fc714399',
@@ -5530,6 +5532,17 @@
           return s;
         };
 
+        let quickDownCap = Math.max(QUICK_STEP_CAP, 8);
+        let quickRefineCap = Math.max(QUICK_STEP_CAP, 10);
+        if (QUICK_MODE && DOWNCAP_TEST !== null && !Number.isNaN(DOWNCAP_TEST)) {
+          // Full mode has no numeric caps: each down rung lowers one notch, and refine makes at most
+          // one attempt per lowered notch. Both caps are checked against the same cumulative counter.
+          const fullDownNotches = CONFIG.DOWN_LADDER.reduce((sum, a) => sum + a.steps.length, 0);
+          const fullRefineCount = dAxes.reduce((sum, a) => sum + a.maxSteps, 0);
+          quickDownCap = Math.min(fullDownNotches, Math.max(quickDownCap, DOWNCAP_TEST));
+          quickRefineCap = Math.min(fullDownNotches + fullRefineCount, Math.max(quickRefineCap, DOWNCAP_TEST));
+        }
+
         // Phase 1: Step down round-robin per axis until T60 passes (or all axes hit Low baseline)
         while (ds.phase === 'find_pass') {
           if (this.stopRequested || this.pauseRequested) return this.pauseAndShow('Paused by user.');
@@ -5591,7 +5604,7 @@
             ds.phase = 'refine_up';
           }
           await this.saveCheckpointNow('running');
-          if (QUICK_MODE && this.simRungCounter >= Math.max(QUICK_STEP_CAP, 8)) {
+          if (QUICK_MODE && this.simRungCounter >= quickDownCap) {
             if (ds.phase === 'find_pass') ds.phase = 'done';
             break;
           }
@@ -5650,7 +5663,7 @@
             ds.refineIdx++;
           }
           await this.saveCheckpointNow('running');
-          if (QUICK_MODE && this.simRungCounter >= Math.max(QUICK_STEP_CAP, 10)) { ds.phase = 'done'; break; }
+          if (QUICK_MODE && this.simRungCounter >= quickRefineCap) { ds.phase = 'done'; break; }
         }
 
         // Compute gap to preset and present below-preset bar as an open question for Jeremy (ruling #2)
